@@ -7,9 +7,26 @@
    ============================================================ */
 let pendingAnime = null;
 let editingId = null;            // null = ajout ; sinon id de la fiche modifiée
-let promotingWatchlistId = null; // id de l'entrée "à voir" en train d'être complétée
+let promotingWatchlistId = null; // id de l'entrée "À voir" en train de passer dans la collection
+let duplicateAcknowledged = false;
 let saving = false;
+let prefillToken = 0;            // annule un pré-remplissage devenu inutile
 
+/* ---------- Doublons ---------- */
+function findInCollection(...titles){
+  const keys = titles.filter(Boolean).map(titleKey).filter(Boolean);
+  if(!keys.length) return null;
+  return animes.find(a => a.id !== editingId &&
+    (keys.includes(titleKey(a.titre)) || (a.titreOriginal && keys.includes(titleKey(a.titreOriginal))))) || null;
+}
+
+function findInWatchlist(...titles){
+  const keys = titles.filter(Boolean).map(titleKey).filter(Boolean);
+  if(!keys.length) return null;
+  return watchlist.find(w => keys.includes(titleKey(w.titre))) || null;
+}
+
+/* ---------- Ouverture des différentes variantes du formulaire ---------- */
 function openAddModal(){
   if(!isAdmin) return;
   editingId = null;
@@ -22,19 +39,23 @@ function openAddModal(){
   $('mal-search-input').focus();
 }
 
-function openFormModal({ title, sub, confirmLabel, backLabel, data }){
+function openFormModal({ title, sub, confirmLabel, backLabel, data, canDelete = false }){
   openModal('add-overlay');
   show($('add-step-search'), false);
   show($('add-step-form'), true);
-  $('form-error').style.display = 'none';
+  $('form-error').classList.add('is-hidden');
+  $('prefill-status').classList.add('is-hidden');
+  duplicateAcknowledged = false;
+  prefillToken++;
   fillForm(data);
   $('add-step-title').textContent = title;
   $('add-step-sub').textContent = sub;
   $('confirm-btn-label').textContent = confirmLabel;
   $('back-link-label').textContent = backLabel;
+  $('form-delete-btn').classList.toggle('is-hidden', !canDelete);
 }
 
-// Bouton "✏️ Modifier" au dos de la carte.
+// "Tout modifier…" depuis le verso d'une carte.
 function openEditModal(id){
   if(!isAdmin) return;
   const a = animes.find(x => x.id === id);
@@ -43,15 +64,17 @@ function openEditModal(id){
   promotingWatchlistId = null;
   pendingAnime = null;
   openFormModal({
-    title: 'Modifier cette fiche',
+    title: 'Modifier la fiche',
     sub: `Mets à jour les informations de « ${a.titre} ».`,
-    confirmLabel: 'Enregistrer les modifications',
+    confirmLabel: 'Enregistrer',
     backLabel: '← Annuler',
-    data: a
+    data: a,
+    canDelete: true
   });
 }
 
-// Bouton "▶ Compléter et ajouter" de la liste "à voir".
+// Bouton "J'ai vu" de la liste "À voir" : le formulaire est pré-rempli
+// avec ce qu'on sait, puis complété automatiquement depuis MyAnimeList.
 function openPromoteModal(watchlistId){
   if(!isAdmin) return;
   const w = watchlist.find(x => x.id === watchlistId);
@@ -60,20 +83,24 @@ function openPromoteModal(watchlistId){
   promotingWatchlistId = watchlistId;
   pendingAnime = null;
   openFormModal({
-    title: 'Compléter cette fiche',
-    sub: `Ajoute les infos qui manquent pour « ${w.titre} », puis valide pour l'ajouter à ta collection.`,
+    title: 'Ajouter à ma collection',
+    sub: `Mets ta note pour « ${w.titre} ». Il passera de « À voir » à ta collection.`,
     confirmLabel: 'Ajouter à ma collection',
     backLabel: '← Annuler',
-    data: { titre: w.titre, coverImage: w.coverImage }
+    data: { titre: w.titre, coverImage: w.coverImage, statutVisionnage: 'Terminé' }
   });
+  $('form-note').focus();
+  prefillFromMal(w);
 }
 
 function closeAddModal(){
   closeModal('add-overlay');
   editingId = null;
   promotingWatchlistId = null;
+  prefillToken++;
 }
 
+/* ---------- MyAnimeList (Jikan) ---------- */
 function mapMalStatus(status){
   if(status === 'Finished Airing') return 'Terminé';
   if(status === 'Currently Airing') return 'En Cours';
@@ -93,6 +120,77 @@ async function fetchMALWithRetry(url, attempt = 1){
   return res;
 }
 
+async function searchJikan(q, limit = 8){
+  const url = `https://api.jikan.moe/v4/anime?q=${encodeURIComponent(q)}&limit=${limit}`;
+  const json = await (await fetchMALWithRetry(url)).json();
+  return json.data || [];
+}
+
+function malToAnime(item){
+  const coverUrl = item.images?.jpg?.large_image_url || item.images?.jpg?.image_url || '';
+  const titrePrincipal = item.title_english || item.title || '';
+  // On ne garde le titre original que s'il apporte une info différente.
+  const titreOriginal = (item.title && item.title !== titrePrincipal) ? item.title : null;
+  return {
+    titre: titrePrincipal,
+    titreOriginal,
+    studios: (item.studios || []).map(s => s.name),
+    episodes: item.episodes || 0,
+    annee: item.aired?.prop?.from?.year || item.year || null,
+    genres: (item.genres || []).map(g => g.name),
+    themes: (item.themes || []).map(t => t.name),
+    statutDiffusion: mapMalStatus(item.status),
+    coverImage: safeUrl(coverUrl)
+  };
+}
+
+// Chemin de l'image MAL (ex. "/images/anime/1322/158711") : sert à
+// retrouver exactement la bonne fiche quand on a déjà sa jaquette.
+function malImageKey(url){
+  const m = String(url || '').match(/\/images\/anime\/\d+\/\d+/);
+  return m ? m[0] : null;
+}
+
+function prefillStatus(text, ok = false){
+  const el = $('prefill-status');
+  el.textContent = text;
+  el.className = 'prefill-status' + (ok ? ' ok' : '');
+}
+
+async function prefillFromMal(w){
+  const token = ++prefillToken;
+  prefillStatus('Recherche des infos sur MyAnimeList…');
+  try{
+    const list = await searchJikan(w.titre, 10);
+    if(token !== prefillToken) return;
+    const imgKey = malImageKey(w.coverImage);
+    const wanted = titleKey(w.titre);
+    const match =
+      (imgKey && list.find(i => malImageKey(i.images?.jpg?.large_image_url || i.images?.jpg?.image_url) === imgKey)) ||
+      list.find(i => [i.title_english, i.title].some(t => titleKey(t) === wanted)) ||
+      null;
+    if(!match){
+      prefillStatus('Pas de correspondance sûre sur MyAnimeList : complète les infos à la main si besoin.');
+      return;
+    }
+    const m = malToAnime(match);
+    // On ne remplit que les champs encore vides (ne jamais écraser une saisie).
+    const setIfEmpty = (id, value) => { if(!$(id).value.trim() && value !== null && value !== undefined && value !== '') $(id).value = value; };
+    setIfEmpty('form-titre-original', m.titreOriginal && titleKey(m.titreOriginal) !== titleKey($('form-titre').value) ? m.titreOriginal : '');
+    setIfEmpty('form-cover-url', m.coverImage);
+    setIfEmpty('form-studios', m.studios.join(', '));
+    setIfEmpty('form-episodes', m.episodes || '');
+    setIfEmpty('form-annee', m.annee);
+    setIfEmpty('form-genres', m.genres.join(', '));
+    setIfEmpty('form-themes', m.themes.join(', '));
+    $('form-statut').value = m.statutDiffusion;
+    updateMalPreview();
+    prefillStatus('✓ Infos récupérées depuis MyAnimeList — vérifie-les en bas.', true);
+  } catch(err){
+    if(token === prefillToken) prefillStatus(`MyAnimeList ne répond pas (${err.message}) : complète les infos à la main si besoin.`);
+  }
+}
+
 function statusMessage(container, text, isError = false){
   const p = document.createElement('p');
   p.className = 'mal-status' + (isError ? ' error' : '');
@@ -100,7 +198,7 @@ function statusMessage(container, text, isError = false){
   container.replaceChildren(p);
 }
 
-// Recherche partagée par les deux modales (collection et "à voir").
+// Recherche partagée par les deux fenêtres (collection et "À voir").
 async function runMalSearch({ inputId, resultsId, onPick, showEpisodes }){
   const q = $(inputId).value.trim();
   const resultsEl = $(resultsId);
@@ -111,9 +209,7 @@ async function runMalSearch({ inputId, resultsId, onPick, showEpisodes }){
   statusMessage(resultsEl, 'Recherche en cours…');
 
   try{
-    const url = `https://api.jikan.moe/v4/anime?q=${encodeURIComponent(q)}&limit=8`;
-    const json = await (await fetchMALWithRetry(url)).json();
-    const list = json.data || [];
+    const list = await searchJikan(q);
     if(list.length === 0){
       statusMessage(resultsEl, 'Aucun résultat pour cette recherche.');
       return;
@@ -126,12 +222,16 @@ async function runMalSearch({ inputId, resultsId, onPick, showEpisodes }){
       const title = item.title_english || item.title || 'Titre inconnu';
       const year = item.aired?.prop?.from?.year || item.year || '?';
       const eps = (item.episodes === null || item.episodes === undefined) ? '?' : item.episodes;
-      const meta = showEpisodes ? `${year} · ${eps} ép. · ${item.type || ''}` : `${year}`;
+      const meta = showEpisodes ? `${year} · ${eps} ép. · ${item.type || ''}` : `${year} · ${item.type || ''}`;
+      const inCol = findInCollection(item.title_english, item.title);
+      const inWatch = !inCol && findInWatchlist(item.title_english, item.title);
+      const flag = inCol ? 'Déjà dans ta collection' : (inWatch ? 'Déjà dans « À voir »' : '');
       row.innerHTML = `
         ${img ? `<img src="${escapeHtml(img)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : '<span class="mal-result-noimg"></span>'}
         <div class="mal-result-info">
           <strong>${escapeHtml(title)}</strong>
           <span>${escapeHtml(meta)}</span>
+          ${flag ? `<span class="mal-result-flag">${escapeHtml(flag)}</span>` : ''}
         </div>
       `;
       row.addEventListener('click', () => onPick(item, title));
@@ -140,10 +240,10 @@ async function runMalSearch({ inputId, resultsId, onPick, showEpisodes }){
   } catch(err){
     const p = document.createElement('p');
     p.className = 'mal-status error';
-    p.textContent = `Impossible de contacter MyAnimeList (${err.message}). Le service gratuit est parfois surchargé ou limite le nombre de requêtes.`;
+    p.textContent = `Impossible de contacter MyAnimeList (${err.message}). Le service gratuit est parfois surchargé.`;
     const retry = document.createElement('button');
     retry.type = 'button';
-    retry.className = 'mal-retry-btn';
+    retry.className = 'btn btn-ghost btn-sm mal-retry-btn';
     retry.textContent = 'Réessayer';
     retry.addEventListener('click', () => runMalSearch({ inputId, resultsId, onPick, showEpisodes }));
     resultsEl.replaceChildren(p, retry);
@@ -155,21 +255,7 @@ function searchMAL(){
 }
 
 function selectMALResult(item){
-  const coverUrl = item.images?.jpg?.large_image_url || item.images?.jpg?.image_url || '';
-  const titrePrincipal = item.title_english || item.title || '';
-  // On ne garde le titre original que s'il apporte une info différente.
-  const titreOriginal = (item.title && item.title !== titrePrincipal) ? item.title : null;
-  pendingAnime = {
-    titre: titrePrincipal,
-    titreOriginal,
-    studios: (item.studios || []).map(s => s.name),
-    episodes: item.episodes || 0,
-    annee: item.aired?.prop?.from?.year || item.year || null,
-    genres: (item.genres || []).map(g => g.name),
-    themes: (item.themes || []).map(t => t.name),
-    statutDiffusion: mapMalStatus(item.status),
-    coverImage: safeUrl(coverUrl)
-  };
+  pendingAnime = malToAnime(item);
   showAddForm();
 }
 
@@ -203,7 +289,7 @@ function fillForm(p = {}){
   $('form-titre-original').value = p.titreOriginal || '';
   $('form-cover-url').value = p.coverImage || '';
   $('form-studios').value = (p.studios || []).join(', ');
-  $('form-episodes').value = p.episodes ?? '';
+  $('form-episodes').value = p.episodes || '';
   $('form-saisons').value = p.saisons ?? 1;
   $('form-annee').value = p.annee ?? '';
   $('form-genres').value = (p.genres || []).join(', ');
@@ -221,11 +307,12 @@ function fillForm(p = {}){
 function showAddForm(){
   openFormModal({
     title: 'Vérifie les infos',
-    sub: 'Corrige ce qui ne va pas, puis complète les champs personnels en bas.',
+    sub: 'Mets ta note, puis corrige ce qui ne va pas.',
     confirmLabel: 'Ajouter à ma collection',
     backLabel: '← Retour à la recherche',
     data: pendingAnime || {}
   });
+  $('form-note').focus();
 }
 
 function backToSearch(){
@@ -252,14 +339,15 @@ function readInt(id, fallback){
 function formError(message){
   const errorEl = $('form-error');
   errorEl.textContent = message;
-  errorEl.style.display = 'block';
+  errorEl.classList.remove('is-hidden');
 }
 
 async function confirmAddAnime(){
   if(!isAdmin || saving) return;
-  $('form-error').style.display = 'none';
+  $('form-error').classList.add('is-hidden');
 
   const titre = $('form-titre').value.trim();
+  const titreOriginal = $('form-titre-original').value.trim() || null;
   const vf = $('form-vf').checked;
   const vostfr = $('form-vostfr').checked;
   const note = readInt('form-note', null);
@@ -272,10 +360,17 @@ async function confirmAddAnime(){
 
   if(!titre) return formError('Le titre est obligatoire.');
   if(!vf && !vostfr) return formError('Coche au moins VF ou VOSTFR.');
-  if(note === null || Number.isNaN(note) || note > 10) return formError('Indique une note entière entre 0 et 10.');
+  if(note === null || Number.isNaN(note) || note > 10) return formError('Indique ta note : un nombre entier entre 0 et 10.');
   if([episodes, saisons, film].some(Number.isNaN)) return formError('Épisodes, saisons et films doivent être des nombres entiers positifs.');
   if(Number.isNaN(annee) || (annee !== null && (annee < 1900 || annee > 2100))) return formError('L\'année doit être comprise entre 1900 et 2100.');
   if(coverRaw && !coverImage) return formError('L\'URL de l\'image doit commencer par https://');
+
+  // Doublon : on prévient une fois, un deuxième clic confirme.
+  const dup = findInCollection(titre, titreOriginal);
+  if(dup && !duplicateAcknowledged){
+    duplicateAcknowledged = true;
+    return formError(`« ${dup.titre} » est déjà dans ta collection (#${dup.id}). Clique encore une fois pour l'ajouter quand même.`);
+  }
 
   const langues = [];
   if(vf) langues.push('vf');
@@ -283,12 +378,12 @@ async function confirmAddAnime(){
 
   const formData = {
     titre,
-    titreOriginal: $('form-titre-original').value.trim() || null,
+    titreOriginal,
     studios: splitList($('form-studios').value),
     episodes,
     saisons: saisons || 1,
     annee,
-    film,
+    film: film || null,
     genres: splitList($('form-genres').value),
     langues,
     themes: splitList($('form-themes').value),
@@ -299,27 +394,32 @@ async function confirmAddAnime(){
     coverImage
   };
 
+  // Si l'anime était dans "À voir" (bouton "J'ai vu", ou ajouté depuis la
+  // recherche alors qu'il y était déjà), il en sort automatiquement.
+  let watchId = promotingWatchlistId;
+  if(watchId === null && editingId === null){
+    const w = findInWatchlist(titre, titreOriginal);
+    if(w) watchId = w.id;
+  }
+
   saving = true;
   const btn = $('confirm-add-btn');
   btn.disabled = true;
   try{
     if(editingId !== null){
-      replaceAnime(await DB.updateAnime(editingId, formData));
+      const id = editingId;
+      replaceAnime(await DB.updateAnime(id, formData));
+      refreshDetail(id);
       showBanner(`« ${titre} » a été mis à jour.`, 'success', 3000);
     } else {
-      replaceAnime(await DB.insertAnime(formData));
-      // Fiche complétée depuis la liste "à voir" : elle en sort.
-      if(promotingWatchlistId !== null){
-        const wid = promotingWatchlistId;
-        try{
-          await DB.deleteWatch(wid);
-          watchlist = watchlist.filter(w => w.id !== wid);
-          renderWatchlist();
-        } catch(err){
-          reportError('Ajouté à la collection, mais pas retiré de la liste « À voir »', err);
-        }
+      replaceAnime(await DB.addToCollection(formData, watchId));
+      if(watchId !== null){
+        watchlist = watchlist.filter(w => w.id !== watchId);
+        renderWatchlist();
+        showBanner(`« ${titre} » est passé de « À voir » à ta collection.`, 'success', 4000);
+      } else {
+        showBanner(`« ${titre} » a été ajouté à ta collection.`, 'success', 3000);
       }
-      showBanner(`« ${titre} » a été ajouté à ta collection.`, 'success', 3000);
     }
     refreshAll();
     closeAddModal();
@@ -331,8 +431,13 @@ async function confirmAddAnime(){
   }
 }
 
+async function deleteFromForm(){
+  if(editingId === null) return;
+  if(await deleteAnime(editingId)) closeAddModal();
+}
+
 /* ============================================================
-   MODALE LÉGÈRE : AJOUTER À LA LISTE "À VOIR"
+   FENÊTRE LÉGÈRE : AJOUTER À LA LISTE "À VOIR"
    ============================================================ */
 function openWatchlistModal(){
   if(!isAdmin) return;
@@ -342,7 +447,7 @@ function openWatchlistModal(){
   $('watchlist-form-titre').value = '';
   $('watchlist-form-cover').value = '';
   $('watchlist-form-statut').value = 'À voir';
-  $('watchlist-form-error').style.display = 'none';
+  $('watchlist-form-error').classList.add('is-hidden');
   $('watchlist-search-input').focus();
 }
 
@@ -355,7 +460,7 @@ function searchMALForWatchlist(){
       const cover = safeUrl(item.images?.jpg?.large_image_url || item.images?.jpg?.image_url);
       const statut = item.status === 'Finished Airing' ? 'À voir'
         : (item.status === 'Not yet aired' ? 'À venir' : 'En cours');
-      if(await addToWatchlist(title, cover, statut)) closeModal('watchlist-overlay');
+      if(await addToWatchlist(title, cover, statut, [item.title])) closeModal('watchlist-overlay');
     }
   });
 }
@@ -363,7 +468,7 @@ function searchMALForWatchlist(){
 function watchlistError(message){
   const errorEl = $('watchlist-form-error');
   errorEl.textContent = message;
-  errorEl.style.display = 'block';
+  errorEl.classList.remove('is-hidden');
 }
 
 async function confirmAddWatchlist(){
@@ -375,12 +480,23 @@ async function confirmAddWatchlist(){
   if(await addToWatchlist(titre, cover, $('watchlist-form-statut').value)) closeModal('watchlist-overlay');
 }
 
-async function addToWatchlist(titre, coverImage, statut){
+async function addToWatchlist(titre, coverImage, statut, otherTitles = []){
   if(!isAdmin) return false;
+  $('watchlist-form-error').classList.add('is-hidden');
+  const inCol = findInCollection(titre, ...otherTitles);
+  if(inCol){
+    watchlistError(`« ${inCol.titre} » est déjà dans ta collection.`);
+    return false;
+  }
+  const inWatch = findInWatchlist(titre, ...otherTitles);
+  if(inWatch){
+    watchlistError(`« ${inWatch.titre} » est déjà dans « À voir ».`);
+    return false;
+  }
   try{
     watchlist.push(await DB.insertWatch({ titre, coverImage, statut: statut || 'À voir' }));
     renderWatchlist();
-    showBanner(`« ${titre} » ajouté à la liste « À voir ».`, 'success', 3000);
+    showBanner(`« ${titre} » ajouté à « À voir ».`, 'success', 3000);
     return true;
   } catch(err){
     watchlistError(`Enregistrement impossible : ${err.message}`);
@@ -393,14 +509,15 @@ async function addToWatchlist(titre, coverImage, statut){
    ============================================================ */
 $('add-anime-btn').addEventListener('click', openAddModal);
 $('mal-search-btn').addEventListener('click', searchMAL);
-$('mal-search-input').addEventListener('keydown', (e) => { if(e.key === 'Enter') searchMAL(); });
+$('mal-search-input').addEventListener('keydown', (ev) => { if(ev.key === 'Enter') searchMAL(); });
 $('manual-entry-btn').addEventListener('click', startManualEntry);
 $('back-link-btn').addEventListener('click', backToSearch);
 $('confirm-add-btn').addEventListener('click', confirmAddAnime);
-$('form-titre').addEventListener('input', updateMalPreview);
+$('form-delete-btn').addEventListener('click', deleteFromForm);
+$('form-titre').addEventListener('input', () => { duplicateAcknowledged = false; updateMalPreview(); });
 $('form-cover-url').addEventListener('input', debounce(updateMalPreview, 300));
 
 $('add-watchlist-btn').addEventListener('click', openWatchlistModal);
 $('watchlist-search-btn').addEventListener('click', searchMALForWatchlist);
-$('watchlist-search-input').addEventListener('keydown', (e) => { if(e.key === 'Enter') searchMALForWatchlist(); });
+$('watchlist-search-input').addEventListener('keydown', (ev) => { if(ev.key === 'Enter') searchMALForWatchlist(); });
 $('confirm-watchlist-btn').addEventListener('click', confirmAddWatchlist);

@@ -32,7 +32,8 @@ Tout le monde peut consulter la collection, mais seul le propriétaire connecté
 3. Nouvelle requête → colle `supabase/02-donnees.sql` → **Run** (importe tes 436 anime + 59 « à voir »).
 4. **Authentication → Users → Add user → Create new user** : ton e-mail + un mot de passe solide, coche *Auto Confirm User*.
 5. Ouvre `supabase/03-admin.sql`, remplace `TON-EMAIL@exemple.com` par ton e-mail → colle dans le SQL Editor → **Run**. La dernière ligne doit afficher ton e-mail.
-6. **Authentication → Sign In / Providers** : désactive *Allow new users to sign up* (personne d'autre ne pourra créer de compte — et même s'il le faisait, il ne pourrait rien modifier).
+6. Nouvelle requête → colle `supabase/04-promote.sql` → **Run** (passage « À voir » → collection en une seule opération).
+7. **Authentication → Sign In / Providers** : désactive *Allow new users to sign up* (personne d'autre ne pourra créer de compte — et même s'il le faisait, il ne pourrait rien modifier).
 
 ### 2. Brancher le site sur la base
 

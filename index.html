@@ -1,14 +1,16 @@
 <!DOCTYPE html>
-<html lang="fr">
+<html lang="fr" data-theme="dark">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Mon Animathèque</title>
 <meta name="description" content="Ma collection personnelle d'anime : notes, studios, genres et statistiques.">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<meta name="color-scheme" content="dark light">
+<link rel="preload" href="fonts/inter-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="style.css">
+
+<!-- Thème appliqué avant l'affichage (évite un flash blanc/noir) -->
+<script src="theme-init.js"></script>
 
 <!-- Ordre important : config → librairie Supabase → accès aux données → appli -->
 <script src="config.js" defer></script>
@@ -19,434 +21,181 @@
 </head>
 <body>
 
-<div class="app-banner is-hidden" id="app-banner" role="status"></div>
+<div class="toast is-hidden" id="app-banner" role="status" aria-live="polite"></div>
 
-<header>
-  <div class="header-top">
-    <p class="eyebrow">Collection personnelle</p>
-    <button type="button" id="auth-btn" class="auth-btn is-hidden">🔑 Connexion</button>
+<!-- ============================ BARRE DU HAUT ============================ -->
+<header class="topbar">
+  <div class="topbar-inner">
+    <a class="brand" href="#" id="brand-link" aria-label="Mon Animathèque — haut de page">
+      <span class="brand-mark" aria-hidden="true">A</span>
+      <span class="brand-name">Animathèque</span>
+    </a>
+
+    <label class="search" for="search">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+      <input type="search" id="search" placeholder="Titre, studio, genre, thème…" autocomplete="off">
+      <kbd class="search-kbd" aria-hidden="true">/</kbd>
+    </label>
+
+    <div class="topbar-actions">
+      <button type="button" class="icon-btn" id="theme-toggle" title="Thème clair / sombre" aria-label="Changer de thème">
+        <svg class="i-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+        <svg class="i-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
+      </button>
+      <button type="button" id="auth-btn" class="btn btn-ghost is-hidden">Connexion</button>
+    </div>
   </div>
-  <h1>Mon <span>Anima</span>thèque</h1>
-  <p class="subtitle">Le registre des séries que j'ai regardées, dans l'ordre où je les ai vues. Double-clic sur une carte pour la retourner et voir les détails.</p>
+
+  <nav class="tabs" aria-label="Sections">
+    <button type="button" class="tab active" data-tab="collection">Collection <span class="tab-count" id="tab-count-collection">0</span></button>
+    <button type="button" class="tab" data-tab="watchlist">À voir <span class="tab-count" id="tab-count-watchlist">0</span></button>
+  </nav>
 </header>
 
-<div class="controls">
-  <div class="search-wrap">
-    <input type="text" id="search" placeholder="Chercher un titre, un studio, un genre, un thème…">
-  </div>
-  <select id="sort">
-    <option value="id">Ordre de visionnage</option>
-    <option value="titre">Ordre alphabétique</option>
-    <option value="note-desc">Note (10 → 0), par section</option>
-    <option value="note-asc">Note (0 → 10), par section</option>
-    <option value="annee-desc">Année (récent → ancien), par section</option>
-    <option value="annee-asc">Année (ancien → récent), par section</option>
-    <option value="studio">Studio, par section (note décroissante)</option>
-  </select>
-  <div class="fav-toggle" id="fav-toggle">
-    <span class="heart">♥</span><span>Favoris uniquement</span>
-  </div>
-  <button type="button" id="compact-toggle-btn">▦ Format compact</button>
-  <button type="button" id="random-anime-btn" title="Affiche un anime au hasard de ta collection">🎲 Anime au hasard</button>
-  <button type="button" id="add-anime-btn" class="admin-only">+ Ajouter un anime</button>
-  <button type="button" id="export-btn" class="admin-only" title="Télécharge une sauvegarde complète (collection + liste « À voir ») au format JSON">⬇ Sauvegarde</button>
-  <button type="button" id="jump-watchlist-btn" title="Aller à la liste « À voir »">↓ Aller à « À voir »</button>
-</div>
+<main>
 
-<!-- Bouton flottant pour remonter en haut de page -->
-<button type="button" id="back-to-top-btn" title="Remonter en haut">↑</button>
+<!-- ============================ COLLECTION ============================ -->
+<section class="view" id="view-collection">
 
-<details class="advanced-details">
-  <summary class="panel-summary">
-    <span>Options avancées</span>
-    <span class="panel-chevron">▾</span>
-  </summary>
-
-  <div class="advanced-content">
-    <div class="advanced-columns">
-
-      <!-- COLONNE GAUCHE : tous les modules de filtre -->
-      <div class="panel-left">
-
-        <div class="filt-grid">
-          <!-- LANGUE -->
-          <div class="filt-block">
-            <div class="filt-block-header"><span class="filt-label">Langue</span></div>
-            <select id="filter-langue">
-              <option value="tous">Toutes les langues</option>
-              <option value="vf">VF disponible</option>
-              <option value="vostfr">VOSTFR</option>
-            </select>
-          </div>
-
-          <!-- STUDIO -->
-          <div class="filt-block">
-            <div class="filt-block-header"><span class="filt-label">Studio</span></div>
-            <input type="text" id="studio-search" list="studio-list" placeholder="Ex: MAPPA, Bones…">
-            <datalist id="studio-list"></datalist>
-          </div>
-
-          <!-- EPISODES -->
-          <div class="filt-block">
-            <div class="filt-block-header">
-              <span class="filt-label">Épisodes</span>
-              <div class="mode-switch" data-key="episodes">
-                <button type="button" class="mode-btn active" data-mode="plage">Plage</button>
-                <button type="button" class="mode-btn" data-mode="exact">Exact</button>
-              </div>
-            </div>
-            <div class="numeric-fields" id="episodes-range-fields">
-              <input type="number" min="0" step="1" id="episodes-min" placeholder="min">
-              <span class="dash">–</span>
-              <input type="number" min="0" step="1" id="episodes-max" placeholder="max">
-            </div>
-            <div id="episodes-exact-fields" class="is-hidden">
-              <input type="number" min="0" step="1" id="episodes-exact" placeholder="valeur exacte">
-            </div>
-          </div>
-
-          <!-- ANNÉE -->
-          <div class="filt-block">
-            <div class="filt-block-header">
-              <span class="filt-label">Année</span>
-              <div class="mode-switch" data-key="annee">
-                <button type="button" class="mode-btn active" data-mode="plage">Plage</button>
-                <button type="button" class="mode-btn" data-mode="exact">Exact</button>
-              </div>
-            </div>
-            <div class="numeric-fields" id="annee-range-fields">
-              <input type="number" min="1900" max="2100" step="1" id="annee-min" placeholder="min">
-              <span class="dash">–</span>
-              <input type="number" min="1900" max="2100" step="1" id="annee-max" placeholder="max">
-            </div>
-            <div id="annee-exact-fields" class="is-hidden">
-              <input type="number" min="1900" max="2100" step="1" id="annee-exact" placeholder="valeur exacte">
-            </div>
-          </div>
-
-          <!-- SAISONS -->
-          <div class="filt-block">
-            <div class="filt-block-header">
-              <span class="filt-label">Saisons</span>
-              <div class="mode-switch" data-key="saisons">
-                <button type="button" class="mode-btn active" data-mode="plage">Plage</button>
-                <button type="button" class="mode-btn" data-mode="exact">Exact</button>
-              </div>
-            </div>
-            <div class="numeric-fields" id="saisons-range-fields">
-              <input type="number" min="0" step="1" id="saisons-min" placeholder="min">
-              <span class="dash">–</span>
-              <input type="number" min="0" step="1" id="saisons-max" placeholder="max">
-            </div>
-            <div id="saisons-exact-fields" class="is-hidden">
-              <input type="number" min="0" step="1" id="saisons-exact" placeholder="valeur exacte">
-            </div>
-          </div>
-
-          <!-- FILM (nombre ou null) -->
-          <div class="filt-block">
-            <div class="filt-block-header">
-              <span class="filt-label">Film</span>
-              <div class="mode-switch" data-key="film">
-                <button type="button" class="mode-btn active" data-mode="plage">Plage</button>
-                <button type="button" class="mode-btn" data-mode="exact">Exact</button>
-              </div>
-            </div>
-            <div class="numeric-fields" id="film-range-fields">
-              <input type="number" min="0" step="1" id="film-min" placeholder="min">
-              <span class="dash">–</span>
-              <input type="number" min="0" step="1" id="film-max" placeholder="max">
-            </div>
-            <div id="film-exact-fields" class="is-hidden">
-              <input type="number" min="0" step="1" id="film-exact" placeholder="valeur exacte">
-            </div>
-          </div>
-
-          <!-- NOTE -->
-          <div class="filt-block">
-            <div class="filt-block-header">
-              <span class="filt-label">Note</span>
-              <div class="mode-switch" data-key="note">
-                <button type="button" class="mode-btn active" data-mode="plage">Plage</button>
-                <button type="button" class="mode-btn" data-mode="exact">Exact</button>
-              </div>
-            </div>
-            <div class="numeric-fields" id="note-range-fields">
-              <input type="number" min="0" max="10" step="1" id="note-min" placeholder="min">
-              <span class="dash">–</span>
-              <input type="number" min="0" max="10" step="1" id="note-max" placeholder="max">
-            </div>
-            <div id="note-exact-fields" class="is-hidden">
-              <input type="number" min="0" max="10" step="1" id="note-exact" placeholder="valeur exacte">
-            </div>
-          </div>
-
-          <!-- STATUT DE DIFFUSION -->
-          <div class="filt-block">
-            <div class="filt-block-header"><span class="filt-label">Statut</span></div>
-            <select id="filter-statut">
-              <option value="tous">Tous les statuts</option>
-              <option value="Terminé">Terminé</option>
-              <option value="En Cours">En Cours</option>
-              <option value="Abandonné">Abandonné</option>
-              <option value="Inconnu">Inconnu</option>
-            </select>
-          </div>
-
-          <!-- STATUT DE VISIONNAGE -->
-          <div class="filt-block">
-            <div class="filt-block-header"><span class="filt-label">Visionnage</span></div>
-            <select id="filter-visionnage">
-              <option value="tous">Tous</option>
-              <option value="Terminé">Terminé</option>
-              <option value="En Visionnage">En Visionnage</option>
-              <option value="Arrêté">Arrêté</option>
-            </select>
-          </div>
-        </div>
-
-        <!-- GENRE + THEME, section séparée en dessous -->
-        <div class="filt-grid filt-grid-secondary">
-          <div class="filt-block">
-            <div class="filt-block-header"><span class="filt-label">Genre</span></div>
-            <div class="genre-chips" id="genre-chips"></div>
-          </div>
-
-          <div class="filt-block">
-            <div class="filt-block-header"><span class="filt-label">Thème</span></div>
-            <input type="text" id="theme-search" list="theme-list" placeholder="Ex: Vengeance, Amitié…">
-            <datalist id="theme-list"></datalist>
-          </div>
-        </div>
-
+  <div class="toolbar">
+    <div class="toolbar-group">
+      <div class="segmented" id="visionnage-seg" role="radiogroup" aria-label="Visionnage">
+        <button type="button" class="seg active" data-value="tous">Tous</button>
+        <button type="button" class="seg" data-value="Terminé">Terminés</button>
+        <button type="button" class="seg" data-value="En Visionnage">En cours</button>
+        <button type="button" class="seg" data-value="Arrêté">Arrêtés</button>
       </div>
-
-      <!-- séparateur vertical -->
-      <div class="panel-divider"></div>
-
-      <!-- COLONNE DROITE : uniquement le reset -->
-      <div class="panel-right">
-        <button type="button" id="reset-btn">Réinitialiser</button>
-      </div>
-
-    </div>
-  </div>
-</details>
-
-<!-- MODALE : CONNEXION -->
-<div class="modal-overlay" id="login-overlay">
-  <div class="modal modal--small">
-    <button type="button" class="modal-close" data-close="login-overlay" aria-label="Fermer">✕</button>
-    <h2>Connexion</h2>
-    <p class="modal-sub">Réservé au propriétaire de la collection, pour ajouter, modifier ou supprimer des fiches.</p>
-    <form id="login-form" class="add-form">
-      <div class="form-row">
-        <label for="login-email">E-mail</label>
-        <input type="email" id="login-email" autocomplete="username" required>
-      </div>
-      <div class="form-row">
-        <label for="login-password">Mot de passe</label>
-        <input type="password" id="login-password" autocomplete="current-password" required>
-      </div>
-      <p class="form-error is-hidden" id="login-error"></p>
-      <div class="form-actions">
-        <span></span>
-        <button type="submit" class="confirm-btn" id="login-submit">Se connecter</button>
-      </div>
-    </form>
-  </div>
-</div>
-
-<!-- MODALE : AJOUTER UN ANIME DEPUIS MYANIMELIST -->
-<div class="modal-overlay" id="add-overlay">
-  <div class="modal">
-    <button type="button" class="modal-close" data-close="add-overlay" aria-label="Fermer">✕</button>
-
-    <div id="add-step-search">
-      <h2>Ajouter un anime</h2>
-      <p class="modal-sub">Recherche sur MyAnimeList (via l'API publique Jikan) pour pré-remplir la fiche.</p>
-      <div class="mal-search-row">
-        <input type="text" id="mal-search-input" placeholder="Titre de l'anime…">
-        <button type="button" id="mal-search-btn">Rechercher</button>
-      </div>
-      <div id="mal-results"></div>
-      <button type="button" class="manual-link" id="manual-entry-btn">Saisir les informations à la main →</button>
+      <button type="button" class="chip-toggle" id="fav-toggle" aria-pressed="false"><span aria-hidden="true">♥</span> Coups de cœur</button>
     </div>
 
-    <div id="add-step-form" class="is-hidden">
-      <h2 id="add-step-title">Vérifie les infos</h2>
-      <p class="modal-sub" id="add-step-sub">Corrige ce qui ne va pas, puis complète les champs personnels en bas.</p>
-
-      <div class="mal-preview" id="mal-preview"></div>
-
-      <div class="add-form">
-        <div class="form-row">
-          <label>Titre</label>
-          <input type="text" id="form-titre" maxlength="300">
-        </div>
-        <div class="form-row">
-          <label>Titre original / japonais — laisse vide si inconnu ou identique</label>
-          <input type="text" id="form-titre-original" maxlength="300" placeholder="ex: Youkoso Jitsuryoku Shijou Shugi no Kyoushitsu e">
-        </div>
-        <div class="form-row">
-          <label>Image de couverture (URL) — laisse vide pour un fond coloré</label>
-          <input type="url" id="form-cover-url" placeholder="https://…">
-        </div>
-        <div class="form-row two-col">
-          <div class="form-row">
-            <label>Studios (séparés par une virgule)</label>
-            <input type="text" id="form-studios">
-          </div>
-          <div class="form-row">
-            <label>Statut de diffusion</label>
-            <select id="form-statut">
-              <option value="Terminé">Terminé</option>
-              <option value="En Cours">En Cours</option>
-              <option value="Abandonné">Abandonné</option>
-              <option value="Inconnu">Inconnu</option>
-            </select>
-          </div>
-        </div>
-        <div class="form-row two-col">
-          <div class="form-row">
-            <label>Épisodes</label>
-            <input type="number" min="0" step="1" id="form-episodes">
-          </div>
-          <div class="form-row">
-            <label>Saisons (que tu as suivies)</label>
-            <input type="number" min="1" step="1" id="form-saisons" value="1">
-          </div>
-        </div>
-        <div class="form-row two-col">
-          <div class="form-row">
-            <label>Année</label>
-            <input type="number" min="1900" max="2100" step="1" id="form-annee" placeholder="ex: 2021">
-          </div>
-        </div>
-        <div class="form-row two-col">
-          <div class="form-row">
-            <label>Genres (séparés par une virgule)</label>
-            <input type="text" id="form-genres">
-          </div>
-          <div class="form-row">
-            <label>Thèmes (séparés par une virgule)</label>
-            <input type="text" id="form-themes">
-          </div>
-        </div>
-
-        <div class="form-row two-col">
-          <div class="form-row">
-            <label>Langue regardée</label>
-            <div class="checkbox-row">
-              <label><input type="checkbox" id="form-vf"> VF</label>
-              <label><input type="checkbox" id="form-vostfr" checked> VOSTFR</label>
-            </div>
-          </div>
-          <div class="form-row">
-            <label>Film(s) — laisse vide si aucun</label>
-            <input type="number" min="0" step="1" id="form-film" placeholder="ex: 1">
-          </div>
-        </div>
-
-        <div class="form-row two-col">
-          <div class="form-row">
-            <label>Statut de visionnage</label>
-            <select id="form-visionnage">
-              <option value="En Visionnage">En Visionnage</option>
-              <option value="Terminé">Terminé</option>
-              <option value="Arrêté">Arrêté</option>
-            </select>
-          </div>
-          <div class="form-row">
-            <label>Ma note (0–10)</label>
-            <input type="number" min="0" max="10" step="1" id="form-note">
-          </div>
-        </div>
-
-        <div class="form-row">
-          <div class="checkbox-row">
-            <label><input type="checkbox" id="form-favori"> Coup de cœur ♥</label>
-          </div>
-        </div>
-
-        <p class="form-error is-hidden" id="form-error"></p>
-
-        <div class="form-actions">
-          <button type="button" class="back-link" id="back-link-btn"><span id="back-link-label">← Retour à la recherche</span></button>
-          <button type="button" class="confirm-btn" id="confirm-add-btn"><span id="confirm-btn-label">Ajouter à ma collection</span></button>
-        </div>
-      </div>
-    </div>
-  </div>
-</div>
-
-<p class="count"><b id="count">0</b> anime affichés</p>
-
-<div class="grid" id="grid">
-  <div class="empty">Chargement de la collection…</div>
-</div>
-
-<section class="watchlist-section" id="watchlist-section">
-  <div class="watchlist-header">
-    <div>
-      <h2>À voir</h2>
-      <p class="watchlist-sub">Anime que tu veux regarder, en cours de diffusion, ou pas encore sortis — juste le nom et l'image suffisent.</p>
-    </div>
-    <div class="watchlist-header-actions">
-      <select id="watchlist-filter-statut">
-        <option value="tous">Tous</option>
-        <option value="À voir">À voir</option>
-        <option value="En cours">En cours</option>
-        <option value="À venir">À venir</option>
+    <div class="toolbar-group toolbar-group--right">
+      <select id="sort" class="select" aria-label="Trier">
+        <option value="id">Ordre de visionnage</option>
+        <option value="id-desc">Derniers vus d'abord</option>
+        <option value="titre">A → Z</option>
+        <option value="note-desc">Note (10 → 0)</option>
+        <option value="note-asc">Note (0 → 10)</option>
+        <option value="annee-desc">Année (récent → ancien)</option>
+        <option value="annee-asc">Année (ancien → récent)</option>
+        <option value="studio">Par studio</option>
       </select>
-      <button type="button" id="random-watchlist-btn" title="Affiche un anime au hasard de cette liste">🎲 Au hasard</button>
-      <button type="button" id="add-watchlist-btn" class="admin-only">+ Ajouter à la liste</button>
-      <button type="button" id="jump-top-btn" title="Remonter à la collection principale">↑ Remonter</button>
+
+      <div class="segmented segmented--icons" id="view-switch" role="radiogroup" aria-label="Affichage">
+        <button type="button" class="seg" data-view="grand" title="Grand format" aria-label="Grand format">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="8" height="8" rx="1.5"/><rect x="13" y="3" width="8" height="8" rx="1.5"/><rect x="3" y="13" width="8" height="8" rx="1.5"/><rect x="13" y="13" width="8" height="8" rx="1.5"/></svg>
+        </button>
+        <button type="button" class="seg active" data-view="compact" title="Compact" aria-label="Compact">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="5" height="5" rx="1"/><rect x="9.5" y="3" width="5" height="5" rx="1"/><rect x="16" y="3" width="5" height="5" rx="1"/><rect x="3" y="9.5" width="5" height="5" rx="1"/><rect x="9.5" y="9.5" width="5" height="5" rx="1"/><rect x="16" y="9.5" width="5" height="5" rx="1"/><rect x="3" y="16" width="5" height="5" rx="1"/><rect x="9.5" y="16" width="5" height="5" rx="1"/><rect x="16" y="16" width="5" height="5" rx="1"/></svg>
+        </button>
+        <button type="button" class="seg" data-view="petit" title="Petit format" aria-label="Petit format">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><g><rect x="3" y="3" width="3.5" height="3.5" rx=".7"/><rect x="8.5" y="3" width="3.5" height="3.5" rx=".7"/><rect x="14" y="3" width="3.5" height="3.5" rx=".7"/><rect x="19.5" y="3" width="1.5" height="3.5" rx=".7"/><rect x="3" y="8.5" width="3.5" height="3.5" rx=".7"/><rect x="8.5" y="8.5" width="3.5" height="3.5" rx=".7"/><rect x="14" y="8.5" width="3.5" height="3.5" rx=".7"/><rect x="3" y="14" width="3.5" height="3.5" rx=".7"/><rect x="8.5" y="14" width="3.5" height="3.5" rx=".7"/><rect x="14" y="14" width="3.5" height="3.5" rx=".7"/><rect x="3" y="19.5" width="3.5" height="1.5" rx=".7"/><rect x="8.5" y="19.5" width="3.5" height="1.5" rx=".7"/></g></svg>
+        </button>
+        <button type="button" class="seg" data-view="liste" title="Liste" aria-label="Liste">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="4" height="4" rx="1"/><path d="M10 6h11"/><rect x="3" y="10" width="4" height="4" rx="1"/><path d="M10 12h11"/><rect x="3" y="16" width="4" height="4" rx="1"/><path d="M10 18h11"/></svg>
+        </button>
+      </div>
+
+      <button type="button" class="btn btn-ghost" id="filters-btn" aria-expanded="false" aria-controls="filters-panel">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18M6 12h12M10 19h4"/></svg>
+        Filtres <span class="badge is-hidden" id="filters-count">0</span>
+      </button>
+      <button type="button" class="icon-btn" id="random-anime-btn" title="Un anime au hasard" aria-label="Anime au hasard">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="4"/><circle cx="8.5" cy="8.5" r="1.2" class="fill"/><circle cx="15.5" cy="15.5" r="1.2" class="fill"/><circle cx="12" cy="12" r="1.2" class="fill"/></svg>
+      </button>
+      <button type="button" class="icon-btn admin-only" id="export-btn" title="Télécharger une sauvegarde (JSON)" aria-label="Sauvegarde">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0-4-4m4 4 4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
+      </button>
+      <button type="button" class="btn btn-primary admin-only" id="add-anime-btn">+ Ajouter</button>
     </div>
   </div>
-  <div class="watchlist-grid" id="watchlist-grid"></div>
-</section>
 
-<!-- MODALE : AJOUTER À LA LISTE "À VOIR" -->
-<div class="modal-overlay" id="watchlist-overlay">
-  <div class="modal">
-    <button type="button" class="modal-close" data-close="watchlist-overlay" aria-label="Fermer">✕</button>
-    <h2>Ajouter à la liste "à voir"</h2>
-    <p class="modal-sub">Cherche sur MyAnimeList, ou entre juste un titre et une image toi-même.</p>
-
-    <div class="mal-search-row">
-      <input type="text" id="watchlist-search-input" placeholder="Titre de l'anime…">
-      <button type="button" id="watchlist-search-btn">Rechercher</button>
-    </div>
-    <div id="watchlist-mal-results"></div>
-
-    <p class="modal-sub modal-sub--spaced">Ou à la main :</p>
-    <div class="add-form">
-      <div class="form-row">
-        <label>Titre</label>
-        <input type="text" id="watchlist-form-titre" maxlength="300">
-      </div>
-      <div class="form-row">
-        <label>Image (URL) — facultatif</label>
-        <input type="url" id="watchlist-form-cover" placeholder="https://…">
-      </div>
-      <div class="form-row">
-        <label>Statut</label>
-        <select id="watchlist-form-statut">
-          <option value="À voir">À voir</option>
-          <option value="En cours">En cours de diffusion</option>
-          <option value="À venir">Pas encore sorti</option>
+  <!-- Filtres avancés -->
+  <div class="filters-panel is-hidden" id="filters-panel">
+    <div class="filt-grid">
+      <div class="filt-block">
+        <span class="filt-label">Langue</span>
+        <select id="filter-langue" class="select">
+          <option value="tous">Toutes</option>
+          <option value="vf">VF disponible</option>
+          <option value="vostfr">VOSTFR</option>
         </select>
       </div>
-      <p class="form-error is-hidden" id="watchlist-form-error"></p>
-      <div class="form-actions">
-        <span></span>
-        <button type="button" class="confirm-btn" id="confirm-watchlist-btn">Ajouter à la liste</button>
+
+      <div class="filt-block">
+        <span class="filt-label">Diffusion</span>
+        <select id="filter-statut" class="select">
+          <option value="tous">Tous les statuts</option>
+          <option value="Terminé">Terminé</option>
+          <option value="En Cours">En cours</option>
+          <option value="Abandonné">Abandonné</option>
+          <option value="Inconnu">Inconnu</option>
+        </select>
+      </div>
+
+      <div class="filt-block">
+        <span class="filt-label">Studio</span>
+        <input type="text" id="studio-search" class="input" list="studio-list" placeholder="MAPPA, Bones…">
+        <datalist id="studio-list"></datalist>
+      </div>
+
+      <div class="filt-block">
+        <span class="filt-label">Thème</span>
+        <input type="text" id="theme-search" class="input" list="theme-list" placeholder="Isekai, School…">
+        <datalist id="theme-list"></datalist>
+      </div>
+
+      <!-- Filtres numériques : Plage ou Exact -->
+      <div class="filt-block" data-num="note">
+        <div class="filt-head"><span class="filt-label">Note</span>
+          <div class="mode-switch" data-key="note"><button type="button" class="mode-btn active" data-mode="plage">Plage</button><button type="button" class="mode-btn" data-mode="exact">Exact</button></div></div>
+        <div class="numeric-fields" id="note-range-fields"><input class="input" type="number" min="0" max="10" step="1" id="note-min" placeholder="min"><span class="dash">–</span><input class="input" type="number" min="0" max="10" step="1" id="note-max" placeholder="max"></div>
+        <div id="note-exact-fields" class="is-hidden"><input class="input" type="number" min="0" max="10" step="1" id="note-exact" placeholder="valeur exacte"></div>
+      </div>
+
+      <div class="filt-block" data-num="annee">
+        <div class="filt-head"><span class="filt-label">Année</span>
+          <div class="mode-switch" data-key="annee"><button type="button" class="mode-btn active" data-mode="plage">Plage</button><button type="button" class="mode-btn" data-mode="exact">Exact</button></div></div>
+        <div class="numeric-fields" id="annee-range-fields"><input class="input" type="number" min="1900" max="2100" step="1" id="annee-min" placeholder="min"><span class="dash">–</span><input class="input" type="number" min="1900" max="2100" step="1" id="annee-max" placeholder="max"></div>
+        <div id="annee-exact-fields" class="is-hidden"><input class="input" type="number" min="1900" max="2100" step="1" id="annee-exact" placeholder="valeur exacte"></div>
+      </div>
+
+      <div class="filt-block" data-num="episodes">
+        <div class="filt-head"><span class="filt-label">Épisodes</span>
+          <div class="mode-switch" data-key="episodes"><button type="button" class="mode-btn active" data-mode="plage">Plage</button><button type="button" class="mode-btn" data-mode="exact">Exact</button></div></div>
+        <div class="numeric-fields" id="episodes-range-fields"><input class="input" type="number" min="0" step="1" id="episodes-min" placeholder="min"><span class="dash">–</span><input class="input" type="number" min="0" step="1" id="episodes-max" placeholder="max"></div>
+        <div id="episodes-exact-fields" class="is-hidden"><input class="input" type="number" min="0" step="1" id="episodes-exact" placeholder="valeur exacte"></div>
+      </div>
+
+      <div class="filt-block" data-num="saisons">
+        <div class="filt-head"><span class="filt-label">Saisons</span>
+          <div class="mode-switch" data-key="saisons"><button type="button" class="mode-btn active" data-mode="plage">Plage</button><button type="button" class="mode-btn" data-mode="exact">Exact</button></div></div>
+        <div class="numeric-fields" id="saisons-range-fields"><input class="input" type="number" min="0" step="1" id="saisons-min" placeholder="min"><span class="dash">–</span><input class="input" type="number" min="0" step="1" id="saisons-max" placeholder="max"></div>
+        <div id="saisons-exact-fields" class="is-hidden"><input class="input" type="number" min="0" step="1" id="saisons-exact" placeholder="valeur exacte"></div>
+      </div>
+
+      <div class="filt-block" data-num="film">
+        <div class="filt-head"><span class="filt-label">Films</span>
+          <div class="mode-switch" data-key="film"><button type="button" class="mode-btn active" data-mode="plage">Plage</button><button type="button" class="mode-btn" data-mode="exact">Exact</button></div></div>
+        <div class="numeric-fields" id="film-range-fields"><input class="input" type="number" min="0" step="1" id="film-min" placeholder="min"><span class="dash">–</span><input class="input" type="number" min="0" step="1" id="film-max" placeholder="max"></div>
+        <div id="film-exact-fields" class="is-hidden"><input class="input" type="number" min="0" step="1" id="film-exact" placeholder="valeur exacte"></div>
       </div>
     </div>
-  </div>
-</div>
 
+    <div class="filt-block filt-block--genres">
+      <span class="filt-label">Genres <small>(au moins un des genres cochés)</small></span>
+      <div class="genre-chips" id="genre-chips"></div>
+    </div>
+
+    <div class="filters-foot">
+      <button type="button" class="btn btn-ghost btn-danger-text" id="reset-btn">Réinitialiser les filtres</button>
+    </div>
+  </div>
+
+  <p class="count"><b id="count">0</b> <span id="count-label">anime</span></p>
+
+  <div class="grid" id="grid" data-view="compact">
+    <div class="empty">Chargement de la collection…</div>
+  </div>
 
 <footer class="stats-footer" id="stats-footer">
   <div class="stats-grid">
@@ -536,6 +285,242 @@
     </div>
   </div>
 </footer>
+</section>
+
+<!-- ============================ À VOIR ============================ -->
+<section class="view is-hidden" id="view-watchlist">
+  <div class="toolbar">
+    <div class="toolbar-group">
+      <div class="segmented" id="watch-seg" role="radiogroup" aria-label="Statut">
+        <button type="button" class="seg active" data-value="tous">Tous</button>
+        <button type="button" class="seg" data-value="À voir">À voir</button>
+        <button type="button" class="seg" data-value="En cours">En diffusion</button>
+        <button type="button" class="seg" data-value="À venir">À venir</button>
+      </div>
+    </div>
+    <div class="toolbar-group toolbar-group--right">
+      <button type="button" class="icon-btn" id="random-watchlist-btn" title="Un anime au hasard" aria-label="Anime au hasard">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="4"/><circle cx="8.5" cy="8.5" r="1.2" class="fill"/><circle cx="15.5" cy="15.5" r="1.2" class="fill"/><circle cx="12" cy="12" r="1.2" class="fill"/></svg>
+      </button>
+      <button type="button" class="btn btn-primary admin-only" id="add-watchlist-btn">+ Ajouter à la liste</button>
+    </div>
+  </div>
+  <p class="count"><b id="watch-count">0</b> anime à regarder <span class="count-hint admin-only">— « J'ai vu » le fait passer dans ta collection</span></p>
+  <div class="grid grid--watch" id="watchlist-grid" data-view="compact"></div>
+</section>
+
+</main>
+
+<button type="button" id="back-to-top-btn" class="fab" title="Remonter en haut" aria-label="Remonter en haut">
+  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 14 6-6 6 6"/></svg>
+</button>
+
+<!-- ============================ MODALES ============================ -->
+
+<!-- Détail d'un anime (formats petit et liste) -->
+<div class="modal-overlay" id="detail-overlay">
+  <div class="modal modal--detail">
+    <button type="button" class="modal-close" data-close="detail-overlay" aria-label="Fermer">✕</button>
+    <div id="detail-body"></div>
+  </div>
+</div>
+
+<!-- Connexion -->
+<div class="modal-overlay" id="login-overlay">
+  <div class="modal modal--small">
+    <button type="button" class="modal-close" data-close="login-overlay" aria-label="Fermer">✕</button>
+    <h2>Connexion</h2>
+    <p class="modal-sub">Réservé au propriétaire de la collection.</p>
+    <form id="login-form" class="add-form">
+      <div class="form-row">
+        <label for="login-email">E-mail</label>
+        <input class="input" type="email" id="login-email" autocomplete="username" required>
+      </div>
+      <div class="form-row">
+        <label for="login-password">Mot de passe</label>
+        <input class="input" type="password" id="login-password" autocomplete="current-password" required>
+      </div>
+      <p class="form-error is-hidden" id="login-error"></p>
+      <div class="form-actions">
+        <span></span>
+        <button type="submit" class="btn btn-primary" id="login-submit">Se connecter</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- Ajouter / modifier un anime -->
+<div class="modal-overlay" id="add-overlay">
+  <div class="modal">
+    <button type="button" class="modal-close" data-close="add-overlay" aria-label="Fermer">✕</button>
+
+    <div id="add-step-search">
+      <h2>Ajouter un anime</h2>
+      <p class="modal-sub">Recherche sur MyAnimeList pour pré-remplir la fiche.</p>
+      <div class="mal-search-row">
+        <input class="input" type="text" id="mal-search-input" placeholder="Titre de l'anime…">
+        <button type="button" class="btn btn-primary" id="mal-search-btn">Rechercher</button>
+      </div>
+      <div id="mal-results"></div>
+      <button type="button" class="link-btn" id="manual-entry-btn">Saisir les informations à la main →</button>
+    </div>
+
+    <div id="add-step-form" class="is-hidden">
+      <h2 id="add-step-title">Vérifie les infos</h2>
+      <p class="modal-sub" id="add-step-sub">Corrige ce qui ne va pas, puis complète tes infos perso.</p>
+
+      <div class="mal-preview" id="mal-preview"></div>
+      <p class="prefill-status is-hidden" id="prefill-status"></p>
+
+      <div class="add-form">
+        <fieldset class="form-section">
+          <legend>Ton avis</legend>
+          <div class="form-row two-col">
+            <div class="form-row">
+              <label for="form-note">Ma note (0–10)</label>
+              <input class="input" type="number" min="0" max="10" step="1" id="form-note">
+            </div>
+            <div class="form-row">
+              <label for="form-visionnage">Visionnage</label>
+              <select class="select" id="form-visionnage">
+                <option value="Terminé">Terminé</option>
+                <option value="En Visionnage">En cours</option>
+                <option value="Arrêté">Arrêté</option>
+              </select>
+            </div>
+          </div>
+          <div class="form-row two-col">
+            <div class="form-row">
+              <span class="label">Langue regardée</span>
+              <div class="checkbox-row">
+                <label><input type="checkbox" id="form-vf"> VF</label>
+                <label><input type="checkbox" id="form-vostfr" checked> VOSTFR</label>
+              </div>
+            </div>
+            <div class="form-row">
+              <span class="label">&nbsp;</span>
+              <div class="checkbox-row">
+                <label><input type="checkbox" id="form-favori"> Coup de cœur ♥</label>
+              </div>
+            </div>
+          </div>
+        </fieldset>
+
+        <fieldset class="form-section">
+          <legend>Infos de l'anime</legend>
+          <div class="form-row">
+            <label for="form-titre">Titre</label>
+            <input class="input" type="text" id="form-titre" maxlength="300">
+          </div>
+          <div class="form-row">
+            <label for="form-titre-original">Titre original <small>— vide si identique</small></label>
+            <input class="input" type="text" id="form-titre-original" maxlength="300">
+          </div>
+          <div class="form-row">
+            <label for="form-cover-url">Image de couverture (URL)</label>
+            <input class="input" type="url" id="form-cover-url" placeholder="https://…">
+          </div>
+          <div class="form-row two-col">
+            <div class="form-row">
+              <label for="form-studios">Studios <small>(séparés par une virgule)</small></label>
+              <input class="input" type="text" id="form-studios">
+            </div>
+            <div class="form-row">
+              <label for="form-statut">Diffusion</label>
+              <select class="select" id="form-statut">
+                <option value="Terminé">Terminé</option>
+                <option value="En Cours">En cours</option>
+                <option value="Abandonné">Abandonné</option>
+                <option value="Inconnu">Inconnu</option>
+              </select>
+            </div>
+          </div>
+          <div class="form-row three-col">
+            <div class="form-row">
+              <label for="form-episodes">Épisodes</label>
+              <input class="input" type="number" min="0" step="1" id="form-episodes">
+            </div>
+            <div class="form-row">
+              <label for="form-saisons">Saisons</label>
+              <input class="input" type="number" min="1" step="1" id="form-saisons" value="1">
+            </div>
+            <div class="form-row">
+              <label for="form-film">Films</label>
+              <input class="input" type="number" min="0" step="1" id="form-film" placeholder="0">
+            </div>
+          </div>
+          <div class="form-row two-col">
+            <div class="form-row">
+              <label for="form-annee">Année</label>
+              <input class="input" type="number" min="1900" max="2100" step="1" id="form-annee" placeholder="ex : 2021">
+            </div>
+            <div class="form-row"></div>
+          </div>
+          <div class="form-row two-col">
+            <div class="form-row">
+              <label for="form-genres">Genres <small>(virgules)</small></label>
+              <input class="input" type="text" id="form-genres">
+            </div>
+            <div class="form-row">
+              <label for="form-themes">Thèmes <small>(virgules)</small></label>
+              <input class="input" type="text" id="form-themes">
+            </div>
+          </div>
+        </fieldset>
+
+        <p class="form-error is-hidden" id="form-error"></p>
+
+        <div class="form-actions">
+          <div class="form-actions-left">
+            <button type="button" class="link-btn" id="back-link-btn"><span id="back-link-label">← Retour à la recherche</span></button>
+            <button type="button" class="link-btn link-btn--danger is-hidden" id="form-delete-btn">Supprimer cette fiche</button>
+          </div>
+          <button type="button" class="btn btn-primary" id="confirm-add-btn"><span id="confirm-btn-label">Ajouter à ma collection</span></button>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Ajouter à la liste "À voir" -->
+<div class="modal-overlay" id="watchlist-overlay">
+  <div class="modal">
+    <button type="button" class="modal-close" data-close="watchlist-overlay" aria-label="Fermer">✕</button>
+    <h2>Ajouter à « À voir »</h2>
+    <p class="modal-sub">Cherche sur MyAnimeList, ou entre juste un titre et une image.</p>
+
+    <div class="mal-search-row">
+      <input class="input" type="text" id="watchlist-search-input" placeholder="Titre de l'anime…">
+      <button type="button" class="btn btn-primary" id="watchlist-search-btn">Rechercher</button>
+    </div>
+    <div id="watchlist-mal-results"></div>
+
+    <p class="modal-sub modal-sub--spaced">Ou à la main :</p>
+    <div class="add-form">
+      <div class="form-row">
+        <label for="watchlist-form-titre">Titre</label>
+        <input class="input" type="text" id="watchlist-form-titre" maxlength="300">
+      </div>
+      <div class="form-row">
+        <label for="watchlist-form-cover">Image (URL) <small>— facultatif</small></label>
+        <input class="input" type="url" id="watchlist-form-cover" placeholder="https://…">
+      </div>
+      <div class="form-row">
+        <label for="watchlist-form-statut">Statut</label>
+        <select class="select" id="watchlist-form-statut">
+          <option value="À voir">À voir</option>
+          <option value="En cours">En cours de diffusion</option>
+          <option value="À venir">Pas encore sorti</option>
+        </select>
+      </div>
+      <p class="form-error is-hidden" id="watchlist-form-error"></p>
+      <div class="form-actions">
+        <span></span>
+        <button type="button" class="btn btn-primary" id="confirm-watchlist-btn">Ajouter à la liste</button>
+      </div>
+    </div>
+  </div>
+</div>
 
 </body>
 </html>

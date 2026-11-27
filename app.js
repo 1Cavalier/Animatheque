@@ -34,23 +34,59 @@ function debounce(fn, ms){
 
 function $(id){ return document.getElementById(id); }
 
-function show(el, visible, display = 'block'){
-  el.style.display = visible ? display : 'none';
+// Affiche / masque via la classe is-hidden (le CSS fait le reste).
+function show(el, visible){
+  el.classList.toggle('is-hidden', !visible);
+}
+
+// Minuscules + sans accents : « Déesse » est trouvé en tapant « deesse ».
+function norm(value){
+  return String(value ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+}
+
+// Pour comparer deux titres (détection des doublons) : on ne garde que
+// les lettres et les chiffres.
+function titleKey(value){
+  return norm(value).replace(/[^a-z0-9]+/g, '');
+}
+
+function slug(value){
+  return norm(value).replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
 }
 
 let bannerTimer = null;
 function showBanner(message, kind = 'info', autoHideMs = 0){
   const el = $('app-banner');
   el.textContent = message;
-  el.className = `app-banner app-banner--${kind}`;
+  el.className = `toast toast--${kind}`;
   clearTimeout(bannerTimer);
   if(autoHideMs) bannerTimer = setTimeout(hideBanner, autoHideMs);
 }
 function hideBanner(){
-  $('app-banner').className = 'app-banner is-hidden';
+  $('app-banner').className = 'toast is-hidden';
 }
 
 const sortFr = (a, b) => a.localeCompare(b, 'fr', { sensitivity: 'base' });
+
+/* ============================================================
+   PRÉFÉRENCES MÉMORISÉES (format, tri, thème, onglet…)
+   ============================================================ */
+const PREFS_KEY = 'animatheque.prefs';
+const prefs = (() => {
+  try{ return JSON.parse(localStorage.getItem(PREFS_KEY) || '{}') || {}; }
+  catch(err){ return {}; }
+})();
+function savePref(key, value){
+  prefs[key] = value;
+  try{ localStorage.setItem(PREFS_KEY, JSON.stringify(prefs)); } catch(err){ /* navigation privée */ }
+}
+
+const VIEWS = ['grand', 'compact', 'petit', 'liste'];
+let view = VIEWS.includes(prefs.view) ? prefs.view : 'compact';
+let favOnly = false;
+let visionnageFilter = 'tous';
+let watchFilter = 'tous';
+const flipped = new Set(); // id des cartes retournées (survit aux rafraîchissements)
 
 /* ============================================================
    MODES DE FILTRE NUMÉRIQUE : Plage ou Exact
@@ -63,7 +99,7 @@ function setMode(key, mode, apply = true){
   document.querySelectorAll(`.mode-switch[data-key="${key}"] .mode-btn`).forEach(b => {
     b.classList.toggle('active', b.dataset.mode === mode);
   });
-  show($(`${key}-range-fields`), mode === 'plage', 'flex');
+  show($(`${key}-range-fields`), mode === 'plage');
   show($(`${key}-exact-fields`), mode === 'exact');
   if(apply) applyFilters();
 }
@@ -71,7 +107,6 @@ function setMode(key, mode, apply = true){
 function resetAdvanced(){
   $('filter-langue').value = 'tous';
   $('filter-statut').value = 'tous';
-  $('filter-visionnage').value = 'tous';
   $('studio-search').value = '';
   $('theme-search').value = '';
 
@@ -103,8 +138,6 @@ function fillDatalist(id, values){
 }
 
 function buildGenreChips(){
-  // On garde les genres cochés quand la liste est reconstruite
-  // (ex. après un ajout), au lieu de tout décocher.
   const previouslyChecked = new Set(
     Array.from(document.querySelectorAll('#genre-chips input:checked')).map(cb => cb.value)
   );
@@ -112,8 +145,7 @@ function buildGenreChips(){
   const counts = new Map();
   animes.forEach(a => a.genres.forEach(g => counts.set(g, (counts.get(g) || 0) + 1)));
 
-  const container = $('genre-chips');
-  container.replaceChildren(...Array.from(counts.keys()).sort(sortFr).map(g => {
+  $('genre-chips').replaceChildren(...Array.from(counts.keys()).sort(sortFr).map(g => {
     const label = document.createElement('label');
     label.className = 'genre-chip';
     const input = document.createElement('input');
@@ -123,8 +155,8 @@ function buildGenreChips(){
     label.classList.toggle('checked', input.checked);
     const count = document.createElement('span');
     count.className = 'genre-count';
-    count.textContent = `(${counts.get(g)})`;
-    label.append(input, ` ${g} `, count);
+    count.textContent = counts.get(g);
+    label.append(input, g, count);
     return label;
   }));
 }
@@ -136,115 +168,216 @@ function rebuildAuxLists(){
 }
 
 /* ============================================================
-   CARTES
-   Chaque carte est construite UNE seule fois puis gardée en cache :
-   filtrer ou trier ne fait que réordonner/masquer des cartes
-   existantes. Quand une fiche change, l'objet `a` est remplacé
-   dans `animes`, ce qui invalide automatiquement sa carte.
+   RENDU : carte, ligne de liste, panneau d'infos
+   Cartes et lignes sont construites UNE fois puis gardées en cache :
+   filtrer ou trier ne fait que réordonner des éléments existants.
+   Quand une fiche change, l'objet `a` est remplacé dans `animes`,
+   ce qui invalide automatiquement son cache.
    ============================================================ */
 const grid = $('grid');
 const countEl = $('count');
 const cardCache = new Map(); // id -> { anime, el }
+const rowCache = new Map();
 
-let favOnly = false;
-let compactMode = false;
-
-function langTag(l){
-  if(l === 'vf') return '<span class="tag lang-vf">VF</span>';
-  return '<span class="tag lang-vostfr">VOSTFR</span>';
-}
-
-function statusClass(value){
-  return 'status-' + String(value || '').toLowerCase()
-    .normalize('NFD').replace(/[̀-ͯ]/g, '')
-    .replace(/[^a-z0-9]+/g, '-');
-}
+const e = escapeHtml;
+const VISIONNAGE_LABEL = { 'Terminé': 'Terminé', 'En Visionnage': 'En cours', 'Arrêté': 'Arrêté' };
+const DIFFUSION_LABEL = { 'Terminé': 'Terminé', 'En Cours': 'En cours', 'Abandonné': 'Abandonné', 'Inconnu': 'Inconnu' };
 
 function coverImgHtml(url, extraClass = ''){
   const safe = safeUrl(url);
   if(!safe) return '';
   // referrerpolicy : certains sites (Nautiljon…) bloquent les images
   // affichées depuis un autre site quand ils voient d'où vient la demande.
-  return `<img class="cover-img ${extraClass}" src="${escapeHtml(safe)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">`;
+  return `<img class="cover-img ${extraClass}" src="${e(safe)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">`;
+}
+
+function langTags(a){
+  return a.langues.map(l => l === 'vf'
+    ? '<span class="tag lang-vf">VF</span>'
+    : '<span class="tag">VOSTFR</span>').join('');
+}
+
+function statusTag(value, labels){
+  return `<span class="tag st-${slug(value)}">${e(labels[value] || value)}</span>`;
+}
+
+function frontMeta(a){
+  const parts = [];
+  if(a.annee) parts.push(a.annee);
+  if(a.episodes) parts.push(`${a.episodes} ép.`);
+  if(a.film) parts.push(`${a.film} film${a.film > 1 ? 's' : ''}`);
+  const dot = a.statutVisionnage !== 'Terminé'
+    ? `<span class="status-dot st-${slug(a.statutVisionnage)}" title="${e(VISIONNAGE_LABEL[a.statutVisionnage])}"></span>` : '';
+  return dot + e(parts.join(' · '));
+}
+
+function heartBtn(a){
+  return `<button type="button" class="heart-btn ${a.favori ? 'active' : ''}" aria-pressed="${a.favori}" aria-label="Coup de cœur" title="Coup de cœur">${a.favori ? '♥' : '♡'}</button>`;
+}
+
+// Contenu "lecture" du panneau (verso des cartes + fenêtre de détail).
+function panelViewHtml(a){
+  const facts = [`<span class="fact fact-id" title="Ordre de visionnage">#${e(a.id)}</span>`];
+  if(a.annee) facts.push(`<span class="fact"><b>${e(a.annee)}</b></span>`);
+  facts.push(`<span class="fact"><b>${e(a.episodes)}</b> ép.</span>`);
+  facts.push(`<span class="fact"><b>${e(a.saisons)}</b> saison${a.saisons > 1 ? 's' : ''}</span>`);
+  if(a.film) facts.push(`<span class="fact"><b>${e(a.film)}</b> film${a.film > 1 ? 's' : ''}</span>`);
+
+  return `
+    <div class="panel-head">
+      <h3>${e(a.titre)}</h3>
+      ${a.titreOriginal ? `<p class="orig">${e(a.titreOriginal)}</p>` : ''}
+      ${a.studios.length ? `<p class="studio">${e(a.studios.join(', '))}</p>` : ''}
+    </div>
+    <div class="facts">${facts.join('')}</div>
+    <dl class="kv">
+      ${a.genres.length ? `<dt>Genres</dt><dd class="wrap">${e(a.genres.join(', '))}</dd>` : ''}
+      <dt>Diffusion</dt><dd>${statusTag(a.statutDiffusion, DIFFUSION_LABEL)}</dd>
+      <dt>Visionnage</dt><dd>${statusTag(a.statutVisionnage, VISIONNAGE_LABEL)}</dd>
+      <dt>Langue</dt><dd>${langTags(a)}</dd>
+      ${a.themes.length ? `<dt class="themes-row">Thèmes</dt><dd class="themes-row wrap">${e(a.themes.join(', '))}</dd>` : ''}
+    </dl>
+    <div class="panel-foot">
+      <div class="score">${e(a.note)}<small>/10</small></div>
+      ${a.favori ? '<span class="score-heart" title="Coup de cœur">♥</span>' : ''}
+      <span class="spacer"></span>
+      <button type="button" class="btn btn-ghost btn-sm qe-open admin-only">Modifier</button>
+    </div>`;
+}
+
+// Contenu "modification rapide" du panneau.
+function panelEditHtml(a, d){
+  const vis = ['Terminé', 'En Visionnage', 'Arrêté'].map(v =>
+    `<button type="button" class="toggle" data-vis="${e(v)}" aria-pressed="${d.vis === v}">${e(VISIONNAGE_LABEL[v])}</button>`
+  ).join('');
+  return `
+    <div class="quick-edit">
+      <p class="qe-title">${e(a.titre)}</p>
+      <div class="qe-row">
+        <span class="qe-label">Ma note</span>
+        <div class="stepper">
+          <button type="button" data-step="-1" aria-label="Baisser la note">−</button>
+          <output>${e(d.note)}<small>/10</small></output>
+          <button type="button" data-step="1" aria-label="Monter la note">+</button>
+        </div>
+      </div>
+      <div class="qe-row">
+        <span class="qe-label">Visionnage</span>
+        <div class="toggle-row">${vis}</div>
+      </div>
+      <div class="qe-row">
+        <span class="qe-label">Options</span>
+        <div class="toggle-row">
+          <button type="button" class="toggle toggle-heart" data-flag="favori" aria-pressed="${d.favori}">♥ Coup de cœur</button>
+          <button type="button" class="toggle" data-flag="vf" aria-pressed="${d.vf}">VF</button>
+        </div>
+      </div>
+      <div class="qe-actions">
+        <button type="button" class="btn btn-ghost btn-sm qe-cancel">Annuler</button>
+        <button type="button" class="btn btn-primary btn-sm qe-save">Enregistrer</button>
+      </div>
+      <div class="qe-links">
+        <button type="button" class="link-btn qe-full">Tout modifier…</button>
+        <button type="button" class="link-btn link-btn--danger qe-delete">Supprimer</button>
+      </div>
+    </div>`;
+}
+
+function renderPanel(panel, a){
+  if(panel.dataset.editing === '1'){
+    const d = {
+      note: Number(panel.dataset.note),
+      vis: panel.dataset.vis,
+      favori: panel.dataset.favori === 'true',
+      vf: panel.dataset.vf === 'true'
+    };
+    panel.innerHTML = panelEditHtml(a, d);
+  } else {
+    panel.innerHTML = panelViewHtml(a);
+  }
 }
 
 function buildCard(a){
   const card = document.createElement('div');
   card.className = 'card';
   card.dataset.id = a.id;
+  card.tabIndex = 0;
+  card.setAttribute('role', 'button');
+  card.setAttribute('aria-label', a.titre);
 
-  const filmValue = (a.film === null || a.film === undefined) ? '—' : a.film;
-  const e = escapeHtml;
-
+  const safeCover = safeUrl(a.coverImage);
   card.innerHTML = `
     <div class="card-inner">
       <div class="face front">
-        <div class="face-inner">
-          ${coverImgHtml(a.coverImage)}
-          <div class="order-badge">#${e(a.id)}</div>
-          <button type="button" class="heart-btn ${a.favori ? 'active' : ''}" aria-label="Favori">${a.favori ? '♥' : '♡'}</button>
-          <div class="front-title">
-            <h2>${e(a.titre)}</h2>
-            ${a.titreOriginal ? `<p class="front-title-original">${e(a.titreOriginal)}</p>` : ''}
-          </div>
+        ${coverImgHtml(a.coverImage)}
+        <div class="front-top">
+          <span class="pill"><span class="star">★</span>${e(a.note)}</span>
+          ${heartBtn(a)}
+        </div>
+        <div class="front-info">
+          <h3>${e(a.titre)}</h3>
+          <div class="front-meta">${frontMeta(a)}</div>
         </div>
       </div>
       <div class="face back">
-        <div class="face-inner">
-          <span class="back-heart ${a.favori ? 'active' : ''}">${a.favori ? '♥' : '♡'}</span>
-          <h2>${e(a.titre)}</h2>
-          ${a.titreOriginal ? `<p class="back-title-original">${e(a.titreOriginal)}</p>` : ''}
-          <p class="studio">${e(a.studios.join(', '))}</p>
-          <div class="rows">
-            <div class="row"><span class="label">Épisodes</span><span class="value">${e(a.episodes)}</span></div>
-            <div class="row"><span class="label">Année</span><span class="value">${e(a.annee ?? '—')}</span></div>
-            <div class="row"><span class="label">Saisons</span><span class="value">${e(a.saisons)}</span></div>
-            <div class="row"><span class="label">Film</span><span class="value">${e(filmValue)}</span></div>
-            <div class="row"><span class="label">Genre</span><span class="value">${e(a.genres.join(', '))}</span></div>
-            <div class="row"><span class="label">Langue</span><span class="value badges">${a.langues.map(langTag).join('')}</span></div>
-            <div class="row"><span class="label">Statut</span><span class="value status-tag ${statusClass(a.statutDiffusion)}">${e(a.statutDiffusion)}</span></div>
-            <div class="row"><span class="label">Vu</span><span class="value status-tag ${statusClass(a.statutVisionnage)}">${e(a.statutVisionnage)}</span></div>
-            <div class="row"><span class="label">Thème</span><span class="value">${e(a.themes.join(', '))}</span></div>
-          </div>
-          <div class="back-actions admin-only">
-            <button type="button" class="edit-btn">✏️ Modifier</button>
-            <button type="button" class="delete-btn">🗑️ Supprimer</button>
-          </div>
-          <div class="note-bar">
-            <div class="n">${e(a.note)}<span> / 10</span></div>
-            <div class="back-hint">Double-clic pour revenir</div>
-          </div>
-        </div>
+        ${safeCover ? `<img class="back-cover" src="${e(safeCover)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">` : ''}
+        <div class="back-scroll"><div class="panel" data-id="${e(a.id)}"></div></div>
       </div>
     </div>
   `;
+  renderPanel(card.querySelector('.panel'), a);
   return card;
 }
 
-function getCard(a){
-  const cached = cardCache.get(a.id);
+function buildRow(a){
+  const row = document.createElement('div');
+  row.className = 'list-row';
+  row.dataset.id = a.id;
+  row.tabIndex = 0;
+  row.setAttribute('role', 'button');
+  row.innerHTML = `
+    <div class="list-thumb">${coverImgHtml(a.coverImage)}</div>
+    <div class="list-title">
+      <strong>${e(a.titre)}</strong>
+      <span>${e(a.titreOriginal || a.genres.join(', '))}</span>
+    </div>
+    <div class="list-cell col-studio">${e(a.studios.join(', '))}</div>
+    <div class="list-cell num col-year">${e(a.annee ?? '—')}</div>
+    <div class="list-cell num col-eps">${e(a.episodes)} ép.</div>
+    <div class="list-cell col-status">${statusTag(a.statutVisionnage, VISIONNAGE_LABEL)}</div>
+    <div class="list-score">${e(a.note)}<small>/10</small></div>
+    ${heartBtn(a)}
+  `;
+  return row;
+}
+
+function getCached(cache, builder, a){
+  const cached = cache.get(a.id);
   if(cached && cached.anime === a) return cached.el;
-  const el = buildCard(a);
-  cardCache.set(a.id, { anime: a, el });
+  const el = builder(a);
+  cache.set(a.id, { anime: a, el });
   return el;
 }
 
-// Une carte déjà placée dans la page (ex. anime à plusieurs studios en
-// tri par studio) est clonée : les clics fonctionnent quand même grâce
-// à la délégation d'événements plus bas.
-function placeCard(frag, a, used){
-  let el = getCard(a);
+// Une carte déjà placée (ex. anime à plusieurs studios en tri par studio)
+// est clonée : les clics marchent quand même grâce à la délégation.
+function placeItem(frag, a, used){
+  let el = view === 'liste' ? getCached(rowCache, buildRow, a) : getCached(cardCache, buildCard, a);
   if(used.has(el)) el = el.cloneNode(true);
   used.add(el);
-  el.classList.toggle('compact', compactMode);
+  if(el.classList.contains('card')) el.classList.toggle('is-flipped', flipped.has(a.id));
   frag.appendChild(el);
 }
 
-function makeDivider(text){
+function makeDivider(text, count){
   const divider = document.createElement('div');
   divider.className = 'group-divider';
-  divider.innerHTML = '<span class="line"></span><span class="label"></span><span class="line"></span>';
-  divider.querySelector('.label').textContent = text;
+  divider.innerHTML = '<span class="label"></span><span class="line"></span>';
+  const label = divider.querySelector('.label');
+  label.textContent = text;
+  const small = document.createElement('small');
+  small.textContent = count;
+  label.appendChild(small);
   return divider;
 }
 
@@ -269,26 +402,47 @@ function numericFilter(key){
   };
 }
 
+const haystacks = new WeakMap();
+function haystack(a){
+  let h = haystacks.get(a);
+  if(!h){
+    h = norm([a.titre, a.titreOriginal || '', ...a.studios, ...a.genres, ...a.themes].join(' | '));
+    haystacks.set(a, h);
+  }
+  return h;
+}
+
+function countAdvancedFilters(){
+  let n = 0;
+  if($('filter-langue').value !== 'tous') n++;
+  if($('filter-statut').value !== 'tous') n++;
+  if($('studio-search').value.trim()) n++;
+  if($('theme-search').value.trim()) n++;
+  n += NUMERIC_KEYS.filter(k => numericFilter(k)).length;
+  if(document.querySelector('#genre-chips input:checked')) n++;
+  return n;
+}
+
 function applyFilters(){
-  const q = $('search').value.trim().toLowerCase();
+  const words = norm($('search').value.trim()).split(/\s+/).filter(Boolean);
   const langue = $('filter-langue').value;
   const statut = $('filter-statut').value;
-  const visionnage = $('filter-visionnage').value;
   const sort = $('sort').value;
-  const studioQuery = $('studio-search').value.trim().toLowerCase();
-  const themeQuery = $('theme-search').value.trim().toLowerCase();
+  const studioQuery = norm($('studio-search').value.trim());
+  const themeQuery = norm($('theme-search').value.trim());
   const checkedGenres = Array.from(document.querySelectorAll('#genre-chips input:checked')).map(cb => cb.value);
   const numeric = NUMERIC_KEYS.map(k => [k, numericFilter(k)]).filter(([, f]) => f);
 
   let list = animes.filter(a => {
     if(favOnly && !a.favori) return false;
+    if(visionnageFilter !== 'tous' && a.statutVisionnage !== visionnageFilter) return false;
     if(langue !== 'tous' && !a.langues.includes(langue)) return false;
     if(statut !== 'tous' && a.statutDiffusion !== statut) return false;
-    if(visionnage !== 'tous' && a.statutVisionnage !== visionnage) return false;
-    if(studioQuery && !a.studios.some(s => s.toLowerCase().includes(studioQuery))) return false;
-    if(themeQuery && !a.themes.some(t => t.toLowerCase().includes(themeQuery))) return false;
+    if(studioQuery && !a.studios.some(s => norm(s).includes(studioQuery))) return false;
+    if(themeQuery && !a.themes.some(t => norm(t).includes(themeQuery))) return false;
     if(checkedGenres.length && !a.genres.some(g => checkedGenres.includes(g))) return false;
-    if(q && ![a.titre, a.titreOriginal || '', ...a.studios, ...a.genres, ...a.themes].some(f => f.toLowerCase().includes(q))) return false;
+    // chaque mot tapé doit apparaître quelque part (titre, studio, genre…)
+    if(words.length && !words.every(w => haystack(a).includes(w))) return false;
     return numeric.every(([k, f]) => f(a[k]));
   });
 
@@ -298,97 +452,233 @@ function applyFilters(){
   if(list.length === 0){
     const empty = document.createElement('div');
     empty.className = 'empty';
-    empty.textContent = 'Aucun anime ne correspond à cette recherche.';
+    empty.textContent = animes.length ? 'Aucun anime ne correspond à cette recherche.' : 'La collection est vide.';
     frag.appendChild(empty);
   } else if(sort === 'note-desc' || sort === 'note-asc'){
     const desc = sort === 'note-desc';
-    list.sort((a, b) => desc ? b.note - a.note : a.note - b.note);
+    list.sort((a, b) => (desc ? b.note - a.note : a.note - b.note) || a.id - b.id);
     renderGrouped(frag, used, list, a => a.note, v => `${v} / 10`);
   } else if(sort === 'annee-desc' || sort === 'annee-asc'){
     const desc = sort === 'annee-desc';
     const withYear = list.filter(a => a.annee !== null && a.annee !== undefined);
     const withoutYear = list.filter(a => a.annee === null || a.annee === undefined);
-    withYear.sort((a, b) => desc ? b.annee - a.annee : a.annee - b.annee);
+    withYear.sort((a, b) => (desc ? b.annee - a.annee : a.annee - b.annee) || a.id - b.id);
     renderGrouped(frag, used, [...withYear, ...withoutYear], a => a.annee ?? null, v => v === null ? 'Année inconnue' : `${v}`);
   } else if(sort === 'studio'){
     renderGroupedByStudio(frag, used, list);
   } else {
     if(sort === 'titre') list.sort((a, b) => sortFr(a.titre, b.titre));
+    else if(sort === 'id-desc') list.sort((a, b) => b.id - a.id);
     else list.sort((a, b) => a.id - b.id);
-    list.forEach(a => placeCard(frag, a, used));
+    list.forEach(a => placeItem(frag, a, used));
   }
 
+  grid.dataset.view = view;
   grid.replaceChildren(frag);
   countEl.textContent = list.length;
+  $('count-label').textContent = list.length === animes.length
+    ? 'anime dans la collection'
+    : `anime affiché${list.length > 1 ? 's' : ''} sur ${animes.length}`;
+
+  const nAdv = countAdvancedFilters();
+  $('filters-count').textContent = nAdv;
+  $('filters-count').classList.toggle('is-hidden', nAdv === 0);
+}
+
+function renderGroups(frag, used, groups){
+  groups.forEach(g => {
+    frag.appendChild(makeDivider(g.label, g.items.length));
+    g.items.forEach(a => placeItem(frag, a, used));
+  });
 }
 
 // Une section par studio. Un anime avec plusieurs studios apparaît dans
-// chacune des sections correspondantes — chaque section est triée par
-// note décroissante.
+// chacune des sections correspondantes, triées par note décroissante.
 function renderGroupedByStudio(frag, used, list){
   const byStudio = new Map();
-  list.forEach(a => a.studios.forEach(s => {
+  list.forEach(a => (a.studios.length ? a.studios : ['Studio inconnu']).forEach(s => {
     if(!byStudio.has(s)) byStudio.set(s, []);
     byStudio.get(s).push(a);
   }));
-
-  Array.from(byStudio.keys()).sort(sortFr).forEach(studio => {
-    frag.appendChild(makeDivider(studio));
-    byStudio.get(studio).slice().sort((a, b) => b.note - a.note).forEach(a => placeCard(frag, a, used));
-  });
+  renderGroups(frag, used, Array.from(byStudio.keys()).sort(sortFr).map(studio => ({
+    label: studio,
+    items: byStudio.get(studio).slice().sort((a, b) => b.note - a.note)
+  })));
 }
 
 function renderGrouped(frag, used, list, groupKeyFn, labelFn){
-  let currentGroup;
-  let first = true;
+  const groups = [];
   list.forEach(a => {
-    const groupValue = groupKeyFn(a);
-    if(first || groupValue !== currentGroup){
-      currentGroup = groupValue;
-      first = false;
-      frag.appendChild(makeDivider(labelFn(groupValue)));
-    }
-    placeCard(frag, a, used);
+    const k = groupKeyFn(a);
+    const last = groups[groups.length - 1];
+    if(last && last.key === k) last.items.push(a);
+    else groups.push({ key: k, label: labelFn(k), items: [a] });
   });
+  renderGroups(frag, used, groups);
 }
 
 /* ============================================================
-   ACTIONS SUR LES CARTES (délégation d'événements : un seul
-   écouteur pour toute la grille, au lieu de 4 par carte)
+   INTERACTIONS SUR LES CARTES (délégation d'événements : un seul
+   écouteur pour toute la page)
    ============================================================ */
-function animeIdFromEvent(e){
-  const card = e.target.closest('.card');
-  return card ? Number(card.dataset.id) : null;
+function animeById(id){ return animes.find(x => x.id === id); }
+
+function setFlipped(id, on){
+  if(on) flipped.add(id); else flipped.delete(id);
+  grid.querySelectorAll(`.card[data-id="${id}"]`).forEach(c => c.classList.toggle('is-flipped', on));
 }
 
-grid.addEventListener('dblclick', (e) => {
-  const card = e.target.closest('.card');
-  if(card) card.classList.toggle('is-flipped');
-});
-
-grid.addEventListener('click', (e) => {
-  const id = animeIdFromEvent(e);
-  if(id === null) return;
-  if(e.target.closest('.heart-btn')){
-    e.stopPropagation();
-    toggleFavori(id);
-  } else if(e.target.closest('.edit-btn')){
-    e.stopPropagation();
-    openEditModal(id);
-  } else if(e.target.closest('.delete-btn')){
-    e.stopPropagation();
-    deleteAnime(id);
+// Clic "principal" sur une carte ou une ligne : retourne la carte (grand
+// et compact) ou ouvre la fenêtre de détail (petit format et liste).
+function activateItem(el){
+  const id = Number(el.dataset.id);
+  if(el.classList.contains('card') && (view === 'grand' || view === 'compact')){
+    const panel = el.querySelector('.panel');
+    if(flipped.has(id) && panel && panel.dataset.editing === '1') return;
+    setFlipped(id, !flipped.has(id));
+  } else {
+    openDetail(id);
   }
+}
+
+document.addEventListener('click', (ev) => {
+  const t = ev.target;
+
+  // Cœur sur le recto ou la ligne de liste
+  const heart = t.closest('.heart-btn');
+  if(heart){
+    const host = heart.closest('[data-id]');
+    if(host){ ev.stopPropagation(); toggleFavori(Number(host.dataset.id)); }
+    return;
+  }
+
+  // Actions du panneau (verso / détail)
+  const panel = t.closest('.panel');
+  if(panel && handlePanelClick(panel, t)) return;
+
+  // Clic sur la carte elle-même
+  const item = t.closest('#grid .card, #grid .list-row');
+  if(item && !t.closest('.quick-edit')) activateItem(item);
 });
 
-// Image morte ou bloquée : on la retire, le dégradé de secours
-// (fond de la carte) reste visible. `error` ne remonte pas, d'où le `true`.
-function removeBrokenImages(container){
-  container.addEventListener('error', (e) => {
-    if(e.target.tagName === 'IMG') e.target.remove();
-  }, true);
+grid.addEventListener('keydown', (ev) => {
+  if(ev.key !== 'Enter' && ev.key !== ' ') return;
+  const item = ev.target.closest('.card, .list-row');
+  if(!item || ev.target !== item) return;
+  ev.preventDefault();
+  activateItem(item);
+});
+
+/* ---------- Modification rapide depuis le verso ---------- */
+function panelsFor(id){
+  return document.querySelectorAll(`.panel[data-id="${id}"]`);
 }
-removeBrokenImages(grid);
+
+function openQuickEdit(panel, a){
+  if(!isAdmin) return;
+  Object.assign(panel.dataset, {
+    editing: '1',
+    note: a.note,
+    vis: a.statutVisionnage,
+    favori: String(a.favori),
+    vf: String(a.langues.includes('vf'))
+  });
+  renderPanel(panel, a);
+}
+
+function closeQuickEdit(panel, a){
+  panel.dataset.editing = '0';
+  renderPanel(panel, a);
+}
+
+// Renvoie true si le clic a été traité (et ne doit donc pas retourner la carte).
+function handlePanelClick(panel, t){
+  const id = Number(panel.dataset.id);
+  const a = animeById(id);
+  if(!a) return false;
+  const btn = t.closest('button');
+  if(!btn) return panel.dataset.editing === '1';
+
+  if(btn.classList.contains('qe-open')){ openQuickEdit(panel, a); return true; }
+  if(btn.classList.contains('qe-cancel')){ closeQuickEdit(panel, a); return true; }
+  if(btn.classList.contains('qe-save')){ saveQuickEdit(panel, a); return true; }
+  if(btn.classList.contains('qe-full')){ closeQuickEdit(panel, a); closeModal('detail-overlay'); openEditModal(id); return true; }
+  if(btn.classList.contains('qe-delete')){ deleteAnime(id); return true; }
+  if(btn.dataset.step){
+    panel.dataset.note = Math.min(10, Math.max(0, Number(panel.dataset.note) + Number(btn.dataset.step)));
+    panel.querySelector('.stepper output').innerHTML = `${e(panel.dataset.note)}<small>/10</small>`;
+    return true;
+  }
+  if(btn.dataset.vis){
+    panel.dataset.vis = btn.dataset.vis;
+    panel.querySelectorAll('[data-vis]').forEach(b => b.setAttribute('aria-pressed', String(b === btn)));
+    return true;
+  }
+  if(btn.dataset.flag){
+    const key = btn.dataset.flag;
+    const next = panel.dataset[key] !== 'true';
+    panel.dataset[key] = String(next);
+    btn.setAttribute('aria-pressed', String(next));
+    return true;
+  }
+  return true;
+}
+
+async function saveQuickEdit(panel, a){
+  if(!isAdmin) return;
+  const vf = panel.dataset.vf === 'true';
+  const changes = {
+    note: Number(panel.dataset.note),
+    statutVisionnage: panel.dataset.vis,
+    favori: panel.dataset.favori === 'true',
+    langues: vf ? ['vf', 'vostfr'] : ['vostfr']
+  };
+  const saveBtn = panel.querySelector('.qe-save');
+  if(saveBtn) saveBtn.disabled = true;
+  try{
+    const updated = await DB.patchAnime(a.id, changes);
+    replaceAnime(updated);
+    panelsFor(a.id).forEach(p => { p.dataset.editing = '0'; });
+    refreshAll();
+    refreshDetail(a.id);
+    showBanner(`« ${a.titre} » mis à jour.`, 'success', 2500);
+  } catch(err){
+    if(saveBtn) saveBtn.disabled = false;
+    reportError('Enregistrement impossible', err);
+  }
+}
+
+// Image morte ou bloquée : on la retire, le fond de secours reste visible.
+// `error` ne remonte pas, d'où la capture (true).
+document.addEventListener('error', (ev) => {
+  if(ev.target.tagName === 'IMG' && ev.target.closest('.card, .list-row, .watch-card, .detail')) ev.target.remove();
+}, true);
+
+/* ============================================================
+   FENÊTRE DE DÉTAIL (petit format et liste)
+   ============================================================ */
+let detailId = null;
+
+function openDetail(id){
+  const a = animeById(id);
+  if(!a) return;
+  detailId = id;
+  const body = $('detail-body');
+  body.innerHTML = `
+    <div class="detail">
+      <div class="detail-cover">${coverImgHtml(a.coverImage)}</div>
+      <div class="panel" data-id="${e(a.id)}"></div>
+    </div>`;
+  renderPanel(body.querySelector('.panel'), a);
+  openModal('detail-overlay');
+}
+
+function refreshDetail(id){
+  if(detailId === id && $('detail-overlay').classList.contains('open')){
+    const a = animeById(id);
+    if(a) openDetail(id); else closeModal('detail-overlay');
+  }
+}
 
 /* ============================================================
    MISE À JOUR DES DONNÉES (en ligne, via Supabase)
@@ -399,11 +689,24 @@ function replaceAnime(updated){
   else animes[i] = updated;
 }
 
-// Après chaque changement de données : listes, cartes et stats.
+// Après chaque changement de données : listes, cartes, compteurs, stats.
 function refreshAll(){
   rebuildAuxLists();
   applyFilters();
+  updateCounts();
   renderFooterStats();
+}
+
+function updateCounts(){
+  $('tab-count-collection').textContent = animes.length;
+  $('tab-count-watchlist').textContent = watchlist.length;
+  const byVis = { tous: animes.length };
+  animes.forEach(a => { byVis[a.statutVisionnage] = (byVis[a.statutVisionnage] || 0) + 1; });
+  document.querySelectorAll('#visionnage-seg .seg').forEach(seg => {
+    let c = seg.querySelector('.seg-count');
+    if(!c){ c = document.createElement('span'); c.className = 'seg-count'; seg.appendChild(c); }
+    c.textContent = byVis[seg.dataset.value] || 0;
+  });
 }
 
 function reportError(action, err){
@@ -413,7 +716,7 @@ function reportError(action, err){
 
 async function toggleFavori(id){
   if(!isAdmin) return;
-  const a = animes.find(x => x.id === id);
+  const a = animeById(id);
   if(!a) return;
   // Affichage immédiat, puis annulation si la base refuse.
   const previous = a;
@@ -422,40 +725,40 @@ async function toggleFavori(id){
   try{
     replaceAnime(await DB.setFavori(id, !previous.favori));
     refreshAll();
+    refreshDetail(id);
   } catch(err){
     replaceAnime(previous);
     refreshAll();
-    reportError('Impossible de modifier le favori', err);
+    reportError('Impossible de modifier le coup de cœur', err);
   }
 }
 
 async function deleteAnime(id){
-  if(!isAdmin) return;
-  const a = animes.find(x => x.id === id);
-  if(!a) return;
-  if(!confirm(`Supprimer « ${a.titre} » de ta collection ?\n\nCette action est définitive.`)) return;
+  if(!isAdmin) return false;
+  const a = animeById(id);
+  if(!a) return false;
+  if(!confirm(`Supprimer « ${a.titre} » de ta collection ?\n\nCette action est définitive.`)) return false;
   try{
     await DB.deleteAnime(id);
     animes = animes.filter(x => x.id !== id);
     cardCache.delete(id);
+    rowCache.delete(id);
+    flipped.delete(id);
+    closeModal('detail-overlay');
     refreshAll();
     showBanner(`« ${a.titre} » a été supprimé.`, 'success', 4000);
+    return true;
   } catch(err){
     reportError('Suppression impossible', err);
+    return false;
   }
 }
 
 /* ============================================================
    SAUVEGARDE (export JSON de toute la base)
-   Les changements sont enregistrés en ligne automatiquement ; ce
-   bouton sert juste à garder une copie de secours chez toi.
    ============================================================ */
 function exportData(){
-  const payload = {
-    exportedAt: new Date().toISOString(),
-    animes,
-    watchlist
-  };
+  const payload = { exportedAt: new Date().toISOString(), animes, watchlist };
   const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
@@ -468,15 +771,14 @@ function exportData(){
 }
 
 /* ============================================================
-   SÉCURITÉ SUR LES IDENTIFIANTS (mode local uniquement : en ligne,
-   c'est la base qui garantit des id uniques)
+   SÉCURITÉ SUR LES IDENTIFIANTS (mode local uniquement)
    ============================================================ */
 function normalizeIds(list){
   const seen = new Set();
   let nextFreeId = list.reduce((max, a) => (typeof a.id === 'number' && a.id > max) ? a.id : max, 0) + 1;
   list.forEach(a => {
     if(typeof a.id !== 'number' || seen.has(a.id)){
-      console.warn(`Fiche "${a.titre}" : id manquant ou en double, un nouvel id (${nextFreeId}) lui a été attribué.`);
+      console.warn(`Fiche "${a.titre}" : id manquant ou en double, nouvel id ${nextFreeId}.`);
       a.id = nextFreeId++;
     }
     seen.add(a.id);
@@ -487,15 +789,24 @@ function normalizeIds(list){
    LISTE "À VOIR"
    ============================================================ */
 const watchlistGrid = $('watchlist-grid');
-removeBrokenImages(watchlistGrid);
+const WATCH_STATUTS = ['À voir', 'En cours', 'À venir'];
+const WATCH_LABEL = { 'À voir': 'À voir', 'En cours': 'En diffusion', 'À venir': 'À venir' };
 
 function renderWatchlist(){
-  const statutFilter = $('watchlist-filter-statut').value;
-  const filtered = statutFilter === 'tous' ? watchlist : watchlist.filter(w => (w.statut || 'À voir') === statutFilter);
+  watchlistGrid.dataset.view = view === 'liste' ? 'compact' : view;
+  const filtered = watchFilter === 'tous' ? watchlist : watchlist.filter(w => (w.statut || 'À voir') === watchFilter);
+  $('watch-count').textContent = filtered.length;
+  updateCounts();
+
+  document.querySelectorAll('#watch-seg .seg').forEach(seg => {
+    let c = seg.querySelector('.seg-count');
+    if(!c){ c = document.createElement('span'); c.className = 'seg-count'; seg.appendChild(c); }
+    c.textContent = seg.dataset.value === 'tous' ? watchlist.length : watchlist.filter(w => w.statut === seg.dataset.value).length;
+  });
 
   if(filtered.length === 0){
-    const p = document.createElement('p');
-    p.className = 'watchlist-empty';
+    const p = document.createElement('div');
+    p.className = 'empty';
     p.textContent = watchlist.length === 0
       ? 'Rien pour l\'instant — ajoute un anime que tu comptes regarder.'
       : 'Aucun anime avec ce statut.';
@@ -505,42 +816,66 @@ function renderWatchlist(){
 
   const frag = document.createDocumentFragment();
   filtered.forEach(w => {
+    const statut = w.statut || 'À voir';
     const card = document.createElement('div');
-    card.className = 'watchlist-card';
-    card.dataset.id = w.id;
+    card.className = 'watch-card';
+    card.dataset.wid = w.id;
     card.innerHTML = `
-      <div class="watchlist-cover">
+      <div class="watch-cover">
         ${coverImgHtml(w.coverImage)}
-        <button type="button" class="watchlist-delete admin-only" title="Retirer de la liste">✕</button>
-        <div class="watchlist-title"><h3>${escapeHtml(w.titre)}</h3></div>
+        <div class="front-top">
+          <button type="button" class="pill watch-status ws-${slug(statut)}" title="${isAdmin ? 'Cliquer pour changer le statut' : ''}">${e(WATCH_LABEL[statut] || statut)}</button>
+          <button type="button" class="watch-delete admin-only" title="Retirer de la liste" aria-label="Retirer de la liste">✕</button>
+        </div>
+        <h3>${e(w.titre)}</h3>
       </div>
-      <div class="watchlist-footer">
-        <span class="watchlist-status">${escapeHtml(w.statut || 'À voir')}</span>
-        <button type="button" class="watchlist-promote admin-only">▶ Compléter et ajouter</button>
-      </div>
+      <button type="button" class="watch-seen admin-only">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 5 5L20 7"/></svg>J'ai vu
+      </button>
     `;
     frag.appendChild(card);
   });
   watchlistGrid.replaceChildren(frag);
 }
 
-watchlistGrid.addEventListener('click', (e) => {
-  const card = e.target.closest('.watchlist-card');
+watchlistGrid.addEventListener('click', (ev) => {
+  const card = ev.target.closest('.watch-card');
   if(!card) return;
-  const id = Number(card.dataset.id);
-  if(e.target.closest('.watchlist-delete')) deleteFromWatchlist(id);
-  else if(e.target.closest('.watchlist-promote')) openPromoteModal(id);
+  const id = Number(card.dataset.wid);
+  if(ev.target.closest('.watch-delete')) deleteFromWatchlist(id);
+  else if(ev.target.closest('.watch-seen')) openPromoteModal(id);
+  else if(ev.target.closest('.watch-status')) cycleWatchStatus(id);
 });
+
+async function cycleWatchStatus(id){
+  if(!isAdmin) return;
+  const w = watchlist.find(x => x.id === id);
+  if(!w) return;
+  const next = WATCH_STATUTS[(WATCH_STATUTS.indexOf(w.statut) + 1) % WATCH_STATUTS.length];
+  const previous = { ...w };
+  w.statut = next;
+  renderWatchlist();
+  try{
+    const updated = await DB.updateWatch(id, { statut: next });
+    Object.assign(w, updated);
+    renderWatchlist();
+  } catch(err){
+    Object.assign(w, previous);
+    renderWatchlist();
+    reportError('Impossible de changer le statut', err);
+  }
+}
 
 async function deleteFromWatchlist(id){
   if(!isAdmin) return;
   const w = watchlist.find(x => x.id === id);
   if(!w) return;
-  if(!confirm(`Retirer « ${w.titre} » de la liste "à voir" ?`)) return;
+  if(!confirm(`Retirer « ${w.titre} » de la liste « À voir » ?`)) return;
   try{
     await DB.deleteWatch(id);
     watchlist = watchlist.filter(x => x.id !== id);
     renderWatchlist();
+    showBanner(`« ${w.titre} » retiré de « À voir ».`, 'success', 3000);
   } catch(err){
     reportError('Impossible de retirer cet anime', err);
   }
@@ -553,15 +888,24 @@ async function applyAuthState(user){
   isAdmin = await DB.isAdmin(user);
   document.body.classList.toggle('is-admin', isAdmin);
   const btn = $('auth-btn');
-  btn.textContent = user ? '🚪 Se déconnecter' : '🔑 Connexion';
+  btn.textContent = user ? 'Se déconnecter' : 'Connexion';
   btn.title = user ? `Connecté : ${user.email}` : '';
   if(user && !isAdmin){
-    showBanner('Ce compte est connecté mais n\'a pas les droits de modification (il n\'est pas dans la table « admins »).', 'error', 10000);
+    showBanner('Ce compte est connecté mais n\'a pas les droits de modification.', 'error', 10000);
   }
+  // Les panneaux en cours de modification n'ont plus de sens si on se déconnecte.
+  if(!isAdmin) document.querySelectorAll('.panel[data-editing="1"]').forEach(p => {
+    const a = animeById(Number(p.dataset.id));
+    if(a) closeQuickEdit(p, a);
+  });
+  renderWatchlist();
 }
 
-function openModal(id){ $(id).classList.add('open'); }
-function closeModal(id){ $(id).classList.remove('open'); }
+function openModal(id){ $(id).classList.add('open'); document.body.style.overflow = 'hidden'; }
+function closeModal(id){
+  $(id).classList.remove('open');
+  if(!document.querySelector('.modal-overlay.open')) document.body.style.overflow = '';
+}
 
 $('auth-btn').addEventListener('click', async () => {
   const user = await DB.getUser();
@@ -570,14 +914,14 @@ $('auth-btn').addEventListener('click', async () => {
     await applyAuthState(null);
     showBanner('Tu es déconnecté.', 'info', 3000);
   } else {
-    $('login-error').style.display = 'none';
+    $('login-error').classList.add('is-hidden');
     openModal('login-overlay');
     $('login-email').focus();
   }
 });
 
-$('login-form').addEventListener('submit', async (e) => {
-  e.preventDefault();
+$('login-form').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
   const submit = $('login-submit');
   const errorEl = $('login-error');
   submit.disabled = true;
@@ -589,38 +933,94 @@ $('login-form').addEventListener('submit', async (e) => {
     if(isAdmin) showBanner('Connecté — tu peux modifier ta collection.', 'success', 3000);
   } catch(err){
     errorEl.textContent = err.message;
-    errorEl.style.display = 'block';
+    errorEl.classList.remove('is-hidden');
   } finally {
     submit.disabled = false;
   }
 });
 
 // Fermeture des modales : bouton ✕, clic sur le fond, touche Échap.
+function closeAny(id){
+  if(id === 'add-overlay') closeAddModal();
+  else closeModal(id);
+}
 document.querySelectorAll('[data-close]').forEach(btn => {
-  btn.addEventListener('click', () => {
-    if(btn.dataset.close === 'add-overlay') closeAddModal();
-    else closeModal(btn.dataset.close);
-  });
+  btn.addEventListener('click', () => closeAny(btn.dataset.close));
 });
 document.querySelectorAll('.modal-overlay').forEach(overlay => {
-  overlay.addEventListener('click', (e) => {
-    if(e.target !== overlay) return;
-    if(overlay.id === 'add-overlay') closeAddModal();
-    else closeModal(overlay.id);
+  overlay.addEventListener('mousedown', (ev) => {
+    if(ev.target === overlay) overlay.dataset.downOnBackdrop = '1';
+  });
+  overlay.addEventListener('click', (ev) => {
+    // On ne ferme que si le clic a commencé ET fini sur le fond
+    // (évite de fermer en sélectionnant du texte dans un champ).
+    if(ev.target === overlay && overlay.dataset.downOnBackdrop === '1') closeAny(overlay.id);
+    overlay.dataset.downOnBackdrop = '';
   });
 });
-document.addEventListener('keydown', (e) => {
-  if(e.key !== 'Escape') return;
-  document.querySelectorAll('.modal-overlay.open').forEach(o => {
-    if(o.id === 'add-overlay') closeAddModal();
-    else closeModal(o.id);
-  });
+document.addEventListener('keydown', (ev) => {
+  if(ev.key === 'Escape'){
+    const open = document.querySelectorAll('.modal-overlay.open');
+    if(open.length){ open.forEach(o => closeAny(o.id)); return; }
+    // Échap sur une carte retournée : on la remet à l'endroit.
+    const card = document.activeElement && document.activeElement.closest && document.activeElement.closest('.card');
+    if(card) setFlipped(Number(card.dataset.id), false);
+    return;
+  }
+  // « / » pour aller dans la recherche
+  if(ev.key === '/' && !ev.target.closest('input, textarea, select, [contenteditable]')){
+    ev.preventDefault();
+    $('search').focus();
+  }
 });
 
 /* ============================================================
-   NAVIGATION RAPIDE + ANIME AU HASARD
+   NAVIGATION : onglets, formats, thème, hasard
    ============================================================ */
 function scrollToTop(){ window.scrollTo({ top: 0, behavior: 'smooth' }); }
+
+let currentTab = prefs.tab === 'watchlist' ? 'watchlist' : 'collection';
+function setTab(tab){
+  currentTab = tab;
+  savePref('tab', tab);
+  document.querySelectorAll('.tab').forEach(t => t.classList.toggle('active', t.dataset.tab === tab));
+  $('view-collection').classList.toggle('is-hidden', tab !== 'collection');
+  $('view-watchlist').classList.toggle('is-hidden', tab !== 'watchlist');
+}
+document.querySelectorAll('.tab').forEach(t => t.addEventListener('click', () => {
+  if(t.dataset.tab !== currentTab){ setTab(t.dataset.tab); window.scrollTo({ top: 0 }); }
+}));
+
+function setView(v){
+  view = v;
+  savePref('view', v);
+  document.querySelectorAll('#view-switch .seg').forEach(s => s.classList.toggle('active', s.dataset.view === v));
+  applyFilters();
+  renderWatchlist();
+}
+$('view-switch').addEventListener('click', (ev) => {
+  const s = ev.target.closest('.seg');
+  if(s && s.dataset.view !== view) setView(s.dataset.view);
+});
+
+function setTheme(theme){
+  document.documentElement.setAttribute('data-theme', theme);
+  savePref('theme', theme);
+}
+$('theme-toggle').addEventListener('click', () => {
+  setTheme(document.documentElement.getAttribute('data-theme') === 'light' ? 'dark' : 'light');
+});
+
+function bindSegmented(id, onChange){
+  $(id).addEventListener('click', (ev) => {
+    const s = ev.target.closest('.seg');
+    if(!s) return;
+    $(id).querySelectorAll('.seg').forEach(x => x.classList.toggle('active', x === s));
+    onChange(s.dataset.value);
+  });
+}
+bindSegmented('visionnage-seg', v => { visionnageFilter = v; applyFilters(); });
+bindSegmented('watch-seg', v => { watchFilter = v; renderWatchlist(); });
 
 const backToTopBtn = $('back-to-top-btn');
 let scrollTicking = false;
@@ -636,18 +1036,19 @@ window.addEventListener('scroll', () => {
 function highlightElement(el){
   el.scrollIntoView({ behavior: 'smooth', block: 'center' });
   el.classList.add('random-highlight');
-  setTimeout(() => el.classList.remove('random-highlight'), 2200);
+  setTimeout(() => el.classList.remove('random-highlight'), 2400);
 }
 
 function pickRandom(selector){
   const items = document.querySelectorAll(selector);
-  if(items.length) highlightElement(items[Math.floor(Math.random() * items.length)]);
+  if(!items.length) return;
+  const el = items[Math.floor(Math.random() * items.length)];
+  highlightElement(el);
+  if(el.matches('#grid .list-row, #grid[data-view="petit"] .card')) setTimeout(() => openDetail(Number(el.dataset.id)), 450);
 }
 
 /* ============================================================
-   STATISTIQUES DU FOOTER
-   Calculées sur toute la collection : on ne les refait que quand
-   les données changent (pas à chaque frappe dans la recherche).
+   STATISTIQUES DU BAS DE PAGE (inchangées)
    ============================================================ */
 function minutesToHHMM(totalMinutes){
   const minutes = Math.floor(totalMinutes % 60);
@@ -682,8 +1083,6 @@ function renderFooterStats(){
   renderRankings();
 }
 
-// Les notes sont des entiers 0–10 (garanti par le formulaire et la base) ;
-// on arrondit quand même par sécurité pour ne jamais casser les stats.
 const noteOf = a => Math.min(10, Math.max(0, Math.round(Number(a.note) || 0)));
 
 function renderNoteDistribution(){
@@ -734,7 +1133,6 @@ function renderRankings(){
   renderRankList('rank-studio-count', [...studios].sort((a, b) => b.count - a.count), s => `${s.count} anime`);
   renderRankList('rank-studio-avg', [...studios].sort((a, b) => b.avgNote - a.avgNote),
     s => `${s.avgNote.toFixed(2)} <span class="rank-sub">(${s.count})</span>`);
-  // 10/10 d'abord, égalité départagée par le nombre de 9/10, puis 8/10, etc.
   const byTop = [...studios].sort((a, b) => {
     for(let i = 0; i < 11; i++){
       if(b.distribution[i] !== a.distribution[i]) return b.distribution[i] - a.distribution[i];
@@ -766,57 +1164,63 @@ function renderRankList(containerId, sorted, valueFn){
 /* ============================================================
    BRANCHEMENT DES CONTRÔLES
    ============================================================ */
-const applyFiltersDebounced = debounce(applyFilters, 150);
+const applyFiltersDebounced = debounce(applyFilters, 120);
 
 ['search', 'studio-search', 'theme-search'].forEach(id => $(id).addEventListener('input', applyFiltersDebounced));
-['sort', 'filter-langue', 'filter-statut', 'filter-visionnage'].forEach(id => $(id).addEventListener('change', applyFilters));
+['filter-langue', 'filter-statut'].forEach(id => $(id).addEventListener('change', applyFilters));
+$('sort').addEventListener('change', () => { savePref('sort', $('sort').value); applyFilters(); });
 NUMERIC_KEYS.forEach(key => ['min', 'max', 'exact'].forEach(suffix => {
   $(`${key}-${suffix}`).addEventListener('input', applyFiltersDebounced);
 }));
 
 document.querySelectorAll('.mode-switch').forEach(sw => {
-  sw.addEventListener('click', (e) => {
-    const btn = e.target.closest('.mode-btn');
+  sw.addEventListener('click', (ev) => {
+    const btn = ev.target.closest('.mode-btn');
     if(btn) setMode(sw.dataset.key, btn.dataset.mode);
   });
 });
 
-$('genre-chips').addEventListener('change', (e) => {
-  if(e.target.matches('input[type="checkbox"]')){
-    e.target.closest('.genre-chip').classList.toggle('checked', e.target.checked);
+$('genre-chips').addEventListener('change', (ev) => {
+  if(ev.target.matches('input[type="checkbox"]')){
+    ev.target.closest('.genre-chip').classList.toggle('checked', ev.target.checked);
     applyFilters();
   }
 });
 
 $('fav-toggle').addEventListener('click', () => {
   favOnly = !favOnly;
-  $('fav-toggle').classList.toggle('active', favOnly);
+  $('fav-toggle').setAttribute('aria-pressed', String(favOnly));
   applyFilters();
 });
 
-$('compact-toggle-btn').addEventListener('click', () => {
-  compactMode = !compactMode;
-  $('compact-toggle-btn').classList.toggle('active', compactMode);
-  grid.querySelectorAll('.card').forEach(c => c.classList.toggle('compact', compactMode));
+$('filters-btn').addEventListener('click', () => {
+  const panel = $('filters-panel');
+  const open = panel.classList.contains('is-hidden');
+  panel.classList.toggle('is-hidden', !open);
+  $('filters-btn').setAttribute('aria-expanded', String(open));
 });
 
 $('reset-btn').addEventListener('click', resetAdvanced);
-$('random-anime-btn').addEventListener('click', () => pickRandom('#grid .card'));
-$('random-watchlist-btn').addEventListener('click', () => pickRandom('#watchlist-grid .watchlist-card'));
+$('random-anime-btn').addEventListener('click', () => pickRandom('#grid .card, #grid .list-row'));
+$('random-watchlist-btn').addEventListener('click', () => pickRandom('#watchlist-grid .watch-card'));
 $('export-btn').addEventListener('click', exportData);
-$('jump-watchlist-btn').addEventListener('click', () => $('watchlist-section').scrollIntoView({ behavior: 'smooth', block: 'start' }));
-$('jump-top-btn').addEventListener('click', scrollToTop);
+$('brand-link').addEventListener('click', (ev) => { ev.preventDefault(); scrollToTop(); });
 backToTopBtn.addEventListener('click', scrollToTop);
-$('watchlist-filter-statut').addEventListener('change', renderWatchlist);
 
 /* ============================================================
    CHARGEMENT
    ============================================================ */
 async function init(){
+  // Préférences mémorisées
+  if(prefs.sort && $('sort').querySelector(`option[value="${CSS.escape(prefs.sort)}"]`)) $('sort').value = prefs.sort;
+  document.querySelectorAll('#view-switch .seg').forEach(s => s.classList.toggle('active', s.dataset.view === view));
+  grid.dataset.view = view;
+  setTab(currentTab);
+
   if(DB.configured && !DB.libLoaded){
-    showBanner('La librairie Supabase (vendor/supabase.js) n\'a pas pu être chargée : affichage des données locales.', 'error');
+    showBanner('La librairie Supabase n\'a pas pu être chargée : affichage des données locales.', 'error');
   } else if(DB.mode === 'local'){
-    showBanner('Mode local (lecture seule) : la base en ligne n\'est pas encore configurée dans config.js.', 'info', 8000);
+    showBanner('Mode local (lecture seule) : la base en ligne n\'est pas configurée dans config.js.', 'info', 6000);
   }
 
   try{

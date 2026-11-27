@@ -145,8 +145,29 @@ const DB = (() => {
   }
 
   async function setFavori(id, favori){
+    return patchAnime(id, { favori });
+  }
+
+  // Modification rapide depuis le dos de la carte : seuls les champs
+  // passés sont envoyés (note, favori, statutVisionnage, langues…).
+  async function patchAnime(id, partial){
     requireOnline();
-    return animeFromRow(check(await client.from('animes').update({ favori }).eq('id', id).select().single()));
+    const full = animeToRow(partial);
+    const row = {};
+    Object.keys(partial).forEach(k => {
+      const col = k.replace(/[A-Z]/g, c => '_' + c.toLowerCase());
+      row[col] = full[col];
+    });
+    return animeFromRow(check(await client.from('animes').update(row).eq('id', id).select().single()));
+  }
+
+  // "À voir" → collection : ajout de la fiche ET retrait de la liste dans
+  // la même transaction côté base (fonction public.promote_watch).
+  // Sans watchId, c'est un ajout simple.
+  async function addToCollection(a, watchId = null){
+    requireOnline();
+    if(watchId === null) return insertAnime(a);
+    return animeFromRow(check(await client.rpc('promote_watch', { p_watch_id: watchId, p_anime: animeToRow(a) })));
   }
 
   async function deleteAnime(id){
@@ -159,6 +180,15 @@ const DB = (() => {
     requireOnline();
     const row = { titre: w.titre, cover_image: w.coverImage ?? null, statut: w.statut || 'À voir' };
     return watchFromRow(check(await client.from('watchlist').insert(row).select().single()));
+  }
+
+  async function updateWatch(id, w){
+    requireOnline();
+    const row = {};
+    if(w.titre !== undefined) row.titre = w.titre;
+    if(w.coverImage !== undefined) row.cover_image = w.coverImage ?? null;
+    if(w.statut !== undefined) row.statut = w.statut;
+    return watchFromRow(check(await client.from('watchlist').update(row).eq('id', id).select().single()));
   }
 
   async function deleteWatch(id){
@@ -206,8 +236,8 @@ const DB = (() => {
   return {
     mode, configured, libLoaded,
     loadAnimes, loadWatchlist,
-    insertAnime, updateAnime, setFavori, deleteAnime,
-    insertWatch, deleteWatch,
+    insertAnime, updateAnime, patchAnime, setFavori, deleteAnime, addToCollection,
+    insertWatch, updateWatch, deleteWatch,
     getUser, signIn, signOut, onAuthChange, isAdmin
   };
 })();
