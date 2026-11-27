@@ -1,0 +1,29 @@
+# Empêche Supabase (offre gratuite) de mettre la base en pause après
+# 7 jours sans activité : une petite lecture tous les 3 jours.
+#
+# À configurer une fois sur GitHub : ton dépôt → Settings → Secrets and
+# variables → Actions → "New repository secret" :
+#   SUPABASE_URL  = https://xxxx.supabase.co
+#   SUPABASE_KEY  = ta clé publique (la même que dans config.js)
+name: Supabase keep-alive
+
+on:
+  schedule:
+    - cron: '17 6 */3 * *'
+  workflow_dispatch: {}
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Lecture légère de la base
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+        run: |
+          if [ -z "$SUPABASE_URL" ] || [ -z "$SUPABASE_KEY" ]; then
+            echo "Secrets SUPABASE_URL / SUPABASE_KEY non configurés"; exit 1
+          fi
+          curl --fail --silent --show-error \
+            -H "apikey: $SUPABASE_KEY" \
+            "$SUPABASE_URL/rest/v1/animes?select=id&limit=1"
