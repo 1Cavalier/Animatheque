@@ -199,7 +199,8 @@ function verifBadge(a){
 
 // Case à cocher pour la validation en lot (fiches « À confirmer »).
 function selectBtn(a){
-  if(Verification.group(a) !== 'a_confirmer') return '';
+  // Cochable dans les trois groupes de travail (Problème, À vérifier, À confirmer).
+  if(!isWorkGroup(Verification.group(a))) return '';
   return `<button type="button" class="sel-btn admin-only" aria-pressed="${selected.has(a.id)}" title="Cocher pour « Valider la sélection »" aria-label="Sélectionner"></button>`;
 }
 
@@ -904,12 +905,13 @@ function toggleSelected(id){
 let lastVisible = [];
 function updateSelectBar(visible = lastVisible){
   lastVisible = visible;
-  // Une fiche qui n'est plus « À confirmer » (validée, modifiée…) sort de la sélection.
-  [...selected].forEach(id => { const a = animeById(id); if(!a || Verification.group(a) !== 'a_confirmer') selected.delete(id); });
+  // Une fiche validée (ou passée « Arrêté ») sort de la sélection.
+  [...selected].forEach(id => { const a = animeById(id); if(!a || !isWorkGroup(Verification.group(a))) selected.delete(id); });
   const n = selected.size;
   $('select-count').textContent = `${n} sélectionnée${n > 1 ? 's' : ''}`;
   $('select-validate-btn').disabled = n === 0;
-  show($('select-bar'), isAdmin && (n > 0 || $('filter-verif').value === 'a_confirmer'));
+  const f = $('filter-verif').value;
+  show($('select-bar'), isAdmin && (n > 0 || f === 'travail' || isWorkGroup(f)));
 }
 
 function selectAllVisible(){
