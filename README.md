@@ -20,7 +20,7 @@ Tout le monde peut consulter la collection, mais seul le propriétaire connecté
 | `tools/test-verification.js` | tests hors ligne : `node tools/test-verification.js` |
 | `vendor/supabase.js` | librairie officielle Supabase (v2.119.2), hébergée avec le site |
 | `data/` | tes données d'origine : servent au mode local et à l'import initial |
-| `supabase/` | les scripts SQL pour créer la base (01 → 06, dans l'ordre) |
+| `supabase/` | les scripts SQL pour créer la base (01 → 08, dans l'ordre ; 07 est optionnel) |
 | `_headers` | en-têtes de sécurité lus par Cloudflare Pages |
 | `.github/workflows/keepalive.yml` | empêche la mise en pause de la base gratuite |
 | `tools/make-seed.js` | régénère `supabase/02-donnees.sql` depuis `data/` |
@@ -90,4 +90,7 @@ Groupes (mode admin, pastille de couleur + filtre « Vérification » + tri « V
 - Une « Part 2 », « Partie 2 », « 2nd Cour », « Cour 2 »… n'est pas une nouvelle saison : ses épisodes s'ajoutent à la saison précédente.
 - Une alerte close n'est rouverte que si les données de la source changent (nombre de fiches, d'épisodes, de films ou suites annoncées).
 - Les fiches « Arrêté » sont hors vérification (pas de pastille, pas de recherche).
+- « Suite à venir » (statut de diffusion) : tout ce qui est sorti est terminé (ou inconnu) et une saison ou un film est annoncé. Remplace « Terminé + Suite annoncée » ; le champ `suite_annoncee` reste synchronisé (déclencheur en base, `08-suite-a-venir.sql`).
+- La fiche de la collection définit le périmètre d'une franchise : le suivi des suites s'arrête à tes autres fiches et quand le titre principal change (Fate/Zero ≠ Fate/stay night), sauf si les épisodes de ta fiche correspondent au total. « Titre de la saison - sous-titre » (SAO: Alicization - War of Underworld) = même saison, comme une « Part 2 ».
+- Corrections automatiques (épisodes, saisons, films, année, studios vides, genres/thèmes depuis MyAnimeList) seulement quand c'est sûr ; un champ modifié depuis l'import d'origine (`data/`) n'est jamais écrasé.
 - Pour enregistrer les résultats directement depuis l'Action : ajoute le secret `SUPABASE_SERVICE_KEY` (clé *secret* / *service_role*) dans GitHub, puis coche « Enregistrer les résultats en base » au lancement. Cette clé ne va **jamais** dans `config.js`.

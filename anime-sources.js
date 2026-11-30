@@ -378,7 +378,8 @@ const AnimeAPI = (() => {
     // Une suite annoncée mais pas encore sortie ne compte ni comme saison
     // ni comme film : elle allume seulement « suite annoncée ».
     const released = entries.filter(e => e.status !== 'upcoming');
-    const upcoming = entries.filter(e => e.status === 'upcoming');
+    // Une « suite » = une saison (TV/ONA) ou un film ; les OVA/spéciaux annoncés ne comptent pas.
+    const upcoming = entries.filter(e => e.status === 'upcoming' && (e.type === 'TV' || e.type === 'ONA' || e.type === 'Movie'));
     const seasons = released.filter(e => e.type === 'TV' || e.type === 'ONA'); // toutes les fiches TV/ONA
     const seasonGroups = groupSeasons(seasons);
     const parts = seasonGroups.flatMap(g => g.slice(1));                     // fiches rattachées
@@ -386,10 +387,13 @@ const AnimeAPI = (() => {
     const base = seasons[0] || released[0] || entries[0];
     const episodesKnown = seasons.filter(e => e.episodes !== null);
     const airing = entries.some(e => e.status === 'airing');
+    // « Suite à venir » : tout ce qui est sorti est terminé (ou statut
+    // inconnu) ET une saison ou un film est annoncé.
     let statutDiffusion = airing ? 'En Cours'
       : entries.length && entries.every(e => e.status === 'cancelled') ? 'Abandonné'
+      : upcoming.length && released.length ? 'Suite à venir'
       : released.some(e => e.status === 'finished') ? 'Terminé'
-      : upcoming.length ? (released.length ? 'Suite à venir' : 'En Cours') : 'Inconnu';
+      : upcoming.length ? 'En Cours' : 'Inconnu';
     return {
       entries,
       seasons,

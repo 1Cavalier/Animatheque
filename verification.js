@@ -345,10 +345,8 @@ const Verification = (() => {
   // Statut de diffusion proposé d'après la source (null = ne rien changer).
   function nextDiffusion(current, f){
     if(current === 'Abandonné') return null;
-    // « Inconnu » + suite annoncée → « Suite à venir »
-    if(current === 'Inconnu' && f.suiteAnnoncee) return 'Suite à venir';
-    // « Suite à venir » reste tant que la source dit « terminé » avec une suite prévue.
-    if(current === 'Suite à venir' && f.suiteAnnoncee && (f.statutDiffusion === 'Terminé' || f.statutDiffusion === 'Inconnu')) return null;
+    // Tout ce qui est sorti est terminé (ou inconnu) + une suite annoncée → « Suite à venir »
+    if(f.suiteAnnoncee && ['Terminé', 'Suite à venir', 'Inconnu'].includes(f.statutDiffusion)) return 'Suite à venir';
     if(f.statutDiffusion === 'Inconnu') return null;
     return f.statutDiffusion;
   }

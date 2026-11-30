@@ -77,9 +77,17 @@ test('Diffusion en cours → a_verifier', () => {
 test('Suite annoncée : « Inconnu » → « Suite à venir »', () => {
   const f = AnimeAPI.summarize([E('Z', 2020, 12), E('Z Season 2', 2027, null, { status: 'upcoming' })]);
   assert.strictEqual(f.suiteAnnoncee, true); assert.strictEqual(f.saisons, 1);
+  assert.strictEqual(f.statutDiffusion, 'Suite à venir');
   assert.strictEqual(Verification.nextDiffusion('Inconnu', f), 'Suite à venir');
-  assert.strictEqual(Verification.nextDiffusion('Suite à venir', f), null);
-  assert.strictEqual(Verification.nextDiffusion('Terminé', f), 'Terminé');
+  assert.strictEqual(Verification.nextDiffusion('Suite à venir', f), 'Suite à venir');
+  assert.strictEqual(Verification.nextDiffusion('Terminé', f), 'Suite à venir');
+  assert.strictEqual(Verification.nextDiffusion('Abandonné', f), null);
+  // un OVA annoncé n'est pas une suite
+  const g = AnimeAPI.summarize([E('Z', 2020, 12), E('Z OVA', 2027, null, { type: 'OVA', status: 'upcoming' })]);
+  assert.strictEqual(g.suiteAnnoncee, false); assert.strictEqual(g.statutDiffusion, 'Terminé');
+  // diffusion en cours + suite annoncée → reste « En Cours »
+  const h = AnimeAPI.summarize([E('Z', 2020, 12, { status: 'airing' }), E('Z 2', 2027, null, { status: 'upcoming' })]);
+  assert.strictEqual(h.statutDiffusion, 'En Cours');
 });
 
 test('Alerte close : pas rouverte si la source n\'a pas changé, rouverte sinon', () => {
@@ -268,6 +276,15 @@ test('Fiche « Arrêté » : exclue (aucune pastille, aucune recherche)', async 
       assert.ok(t('Haikyuu!!', 'Haikyuu!! Second Season')); assert.ok(t('Bleach', 'Bleach: Sennen Kessen-hen'));
       assert.ok(!t('Fate/Zero', 'Fate/stay night: Unlimited Blade Works')); assert.ok(!t('Dragon Ball', 'Dragon Ball Z'));
       assert.ok(!t('Naruto', 'Boruto: Naruto Next Generations')); assert.ok(!t('Bakemonogatari', 'Nisemonogatari'));
+    });
+  }
+  // Suite annoncée : « Terminé » → « Suite à venir », suite_annoncee synchronisé.
+  {
+    const c = mk([{ id: 50, titre: 'Kage Saga', episodes: 24, saisons: 2, film: 0, annee: 2016 }]);
+    const r = await Verification.verifyAnime(AnimeAPI, c[0]);
+    test('Suite annoncée : Terminé → « Suite à venir », suite_annoncee = true', () => {
+      assert.strictEqual(r.suite_annoncee, true); assert.strictEqual(r.change.statut_diffusion, 'Suite à venir');
+      assert.strictEqual(r.statut, 'a_confirmer', JSON.stringify(r.details.ecarts));
     });
   }
   // Corrections sûres : petit écart corrigé ; gros écart non corrigé sans jaquette identique.
