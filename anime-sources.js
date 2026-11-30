@@ -310,7 +310,7 @@ const AnimeAPI = (() => {
       const E = f.episodes, e = anime.episodes || 0;
       const diff = Math.abs(e - E);
       if(f.episodesIncomplete || f.statutDiffusion === 'En Cours'){
-        if(e > E + 30 && E > 0) incoherent.push(`Épisodes : ${e} en base, ${E} sortis d'après la source.`);
+        if(!f.episodesIncomplete && e > E + 30 && E > 0) incoherent.push(`Épisodes : ${e} en base, ${E} sortis d'après la source.`);
         else if(diff) check.push(`Épisodes : ${e} en base, ${E}${f.episodesIncomplete ? '+' : ''} d'après la source (diffusion en cours).`);
       } else if(E > 0 && diff > Math.max(2, Math.round(E * 0.1))){
         incoherent.push(`Épisodes : ${e} en base, ${E} d'après la source.`);
@@ -329,7 +329,8 @@ const AnimeAPI = (() => {
     const films = anime.film || 0;
     if(f.films > films) check.push(`Films : ${films} en base, ${f.films} trouvé(s) dans la suite de la série.`);
     if(f.truncated) check.push('Franchise très longue : seules les 25 premières fiches ont été lues.');
-    const statut = incoherent.length ? 'incoherent' : check.length ? 'a_verifier' : 'valide';
+    // Pas sûr que ce soit le bon anime : on ne conclut pas à une incohérence.
+    const statut = incoherent.length && !uncertain ? 'incoherent' : (incoherent.length || check.length) ? 'a_verifier' : 'valide';
     return { statut, ecarts: [...incoherent, ...check] };
   }
 

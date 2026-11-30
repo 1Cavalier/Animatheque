@@ -67,13 +67,22 @@ async function findMatch(a){
   const imgKey = malImageKey(a.coverImage);
   const wanted = new Set([a.titre, a.titreOriginal].filter(Boolean).map(titleKey));
   const candidates = [];
+  const exact = [];
   for(const q of uniq([a.titreOriginal, a.titre].filter(Boolean))){
     const { items } = await AnimeAPI.search(q, 10);
     candidates.push(...items);
     const byImg = imgKey && items.find(i => malImageKey(i.cover) === imgKey);
     if(byImg) return { entry: byImg, how: 'jaquette', uncertain: false };
-    const byTitle = items.find(i => [i.title, ...(i.altTitles || [])].some(t => wanted.has(titleKey(t))));
-    if(byTitle) return { entry: byTitle, how: 'titre', uncertain: false };
+    exact.push(...items.filter(i => [i.title, ...(i.altTitles || [])].some(t => wanted.has(titleKey(t)))));
+    if(exact.length && !a.annee) break;
+  }
+  // Plusieurs versions du même titre (remake, film…) : on prend celle dont
+  // l'année est la plus proche de la fiche, en préférant les séries TV.
+  if(exact.length){
+    const score = i => (a.annee && i.year ? Math.abs(i.year - a.annee) : 50) + ((i.type === 'TV' || i.type === 'ONA') ? 0 : 0.5);
+    const best = exact.sort((x, y) => score(x) - score(y))[0];
+    const far = a.annee && best.year && Math.abs(best.year - a.annee) > 1;
+    return { entry: best, how: far ? 'titre (année différente)' : 'titre', uncertain: !!far };
   }
   const guess = candidates.find(i => (i.type === 'TV' || i.type === 'ONA') && a.annee && Math.abs((i.year || 0) - a.annee) <= 1);
   return guess ? { entry: guess, how: 'proche', uncertain: true } : null;
@@ -113,13 +122,16 @@ async function main(){
 
       const change = {};
       const modifs = [];
-      if(!m.uncertain){
+      // Genres/thèmes : seulement depuis MyAnimeList (AniList en a d'autres).
+      if(!m.uncertain && (f.base || m.entry).source === 'jikan'){
         const have = new Set(a.genres.map(titleKey));
         const addG = f.genres.filter(g => !have.has(titleKey(g)));
         const haveT = new Set(a.themes.map(titleKey));
         const addT = f.themes.filter(t => !haveT.has(titleKey(t)));
         if(addG.length){ change.genres = [...a.genres, ...addG]; modifs.push(`Genres ajoutés : ${addG.join(', ')}`); }
         if(addT.length){ change.themes = [...a.themes, ...addT]; modifs.push(`Thèmes ajoutés : ${addT.join(', ')}`); }
+      }
+      if(!m.uncertain){
         if(f.statutDiffusion !== 'Inconnu' && a.statutDiffusion !== 'Abandonné' && f.statutDiffusion !== a.statutDiffusion){
           change.statut_diffusion = f.statutDiffusion;
           modifs.push(`Diffusion : ${a.statutDiffusion} → ${f.statutDiffusion}`);
