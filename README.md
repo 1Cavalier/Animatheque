@@ -14,9 +14,13 @@ Tout le monde peut consulter la collection, mais seul le propriétaire connecté
 | `db.js` | tout ce qui lit/écrit dans la base |
 | `app.js` | cartes, filtres, tri, stats, connexion |
 | `add-anime.js` | ajout / modification (recherche MyAnimeList via Jikan) |
+| `anime-sources.js` | MyAnimeList (Jikan) + AniList en secours, reconstitution des saisons (règle « Part X ») |
+| `verification.js` | groupes de vérification, clôture des alertes ; partagé entre le site et la GitHub Action |
+| `tools/verify-collection.js` | vérification de toute la collection (Action « Vérification de la collection ») |
+| `tools/test-verification.js` | tests hors ligne : `node tools/test-verification.js` |
 | `vendor/supabase.js` | librairie officielle Supabase (v2.119.2), hébergée avec le site |
 | `data/` | tes données d'origine : servent au mode local et à l'import initial |
-| `supabase/` | les 3 scripts SQL pour créer la base |
+| `supabase/` | les scripts SQL pour créer la base (01 → 06, dans l'ordre) |
 | `_headers` | en-têtes de sécurité lus par Cloudflare Pages |
 | `.github/workflows/keepalive.yml` | empêche la mise en pause de la base gratuite |
 | `tools/make-seed.js` | régénère `supabase/02-donnees.sql` depuis `data/` |
@@ -71,3 +75,19 @@ Colle-les dans `config.js`. ⚠️ Jamais la clé *secret* / *service_role*.
 - **Tester en local** : `python3 -m http.server 8000` dans le dossier puis <http://localhost:8000>. Si `config.js` est vide, le site tourne en *mode local* (lecture seule, données de `data/`).
 - **Après l'import**, la vraie source de vérité est Supabase : les fichiers de `data/` ne sont plus mis à jour.
 - 3 couvertures ne viennent pas de MyAnimeList (Castlevania #22 → Nautiljon, DOTA #44 et Arcane #112 → miniatures Google temporaires) : à remplacer par un lien plus stable si elles disparaissent.
+
+## Vérification de la collection
+
+Groupes (mode admin, pastille de couleur + filtre « Vérification » + tri « Vérification ») :
+
+| Groupe | Pastille | Sens |
+|---|---|---|
+| Problème | rouge `!` | gros écart (épisodes ou année faux, mauvais anime, introuvable) |
+| À vérifier | orange `?` | petit écart, correspondance incertaine, saisons qui ne collent pas, diffusion en cours |
+| À confirmer | bleue `•` | aucun écart trouvé : il reste à valider |
+| Validé | aucune | validé à la main (« Valider », « Pris en compte / Clore » ou validation en lot) |
+
+- Une « Part 2 », « Partie 2 », « 2nd Cour », « Cour 2 »… n'est pas une nouvelle saison : ses épisodes s'ajoutent à la saison précédente.
+- Une alerte close n'est rouverte que si les données de la source changent (nombre de fiches, d'épisodes, de films ou suites annoncées).
+- Les fiches « Arrêté » sont hors vérification (pas de pastille, pas de recherche).
+- Pour enregistrer les résultats directement depuis l'Action : ajoute le secret `SUPABASE_SERVICE_KEY` (clé *secret* / *service_role*) dans GitHub, puis coche « Enregistrer les résultats en base » au lancement. Cette clé ne va **jamais** dans `config.js`.

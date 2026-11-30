@@ -254,95 +254,137 @@ const AnimeAPI = (() => {
 
   const union = lists => [...new Set(lists.flat().filter(Boolean))];
 
-  // Applique les règles de la collection : 1 fiche TV/ONA = 1 saison, les
-  // films sont comptés à part, les épisodes sont additionnés.
+  /*
+    « Part 2 », « Partie 2 », « 2nd Cour », « Cour 2 »… : ce n'est PAS une
+    nouvelle saison, c'est la suite de la saison précédente (ses épisodes
+    s'additionnent, le nombre de saisons ne change pas).
+    « Part 3: Stardust Crusaders » (numéro suivi de deux-points) est un
+    arc nommé, pas un découpage de saison : on ne le rattache pas.
+  */
+  const PART_PATTERNS = [
+    /\bpart(?:ie)?\s*\.?\s*(?:[2-9]|1\d|ii|iii|iv|v|vi|two|three|four|deux|trois)\b(?!\s*:)/i,
+    /\b(?:2nd|3rd|[4-9]th|second|third|fourth|2e|2[eè]me|deuxi[eè]me|troisi[eè]me)\s+(?:cour|part|partie|half)\b/i,
+    /\bcour\s*(?:[2-9]|ii|iii|iv)\b/i,
+    /第\s*[2-9２-９二三四]\s*(?:クール|部)/
+  ];
+  function isPart(entry){
+    const titles = [entry.title, entry.titleEnglish, entry.titleRomaji].filter(Boolean);
+    return titles.some(t => PART_PATTERNS.some(re => re.test(t)));
+  }
+
+  // Regroupe les fiches TV/ONA en saisons : une « Part X » rejoint la
+  // saison qui la précède (les fiches sont déjà triées par date).
+  function groupSeasons(tvEntries){
+    const groups = [];
+    for(const e of tvEntries){
+      if(groups.length && isPart(e)) groups[groups.length - 1].push(e);
+      else groups.push([e]);
+    }
+    return groups;
+  }
+
+  // Applique les règles de la collection : 1 fiche TV/ONA = 1 saison (sauf
+  // les « Part X », rattachées à la saison précédente), les films sont
+  // comptés à part, les épisodes sont additionnés.
   function summarize(entries, truncated = false){
     // Une suite annoncée mais pas encore sortie ne compte ni comme saison
     // ni comme film : elle allume seulement « suite annoncée ».
     const released = entries.filter(e => e.status !== 'upcoming');
     const upcoming = entries.filter(e => e.status === 'upcoming');
-    const seasons = released.filter(e => e.type === 'TV' || e.type === 'ONA');
+    const seasons = released.filter(e => e.type === 'TV' || e.type === 'ONA'); // toutes les fiches TV/ONA
+    const seasonGroups = groupSeasons(seasons);
+    const parts = seasonGroups.flatMap(g => g.slice(1));                     // fiches rattachées
     const movies = released.filter(e => e.type === 'Movie');
     const base = seasons[0] || released[0] || entries[0];
     const episodesKnown = seasons.filter(e => e.episodes !== null);
     const airing = entries.some(e => e.status === 'airing');
+    let statutDiffusion = airing ? 'En Cours'
+      : entries.length && entries.every(e => e.status === 'cancelled') ? 'Abandonné'
+      : released.some(e => e.status === 'finished') ? 'Terminé'
+      : upcoming.length ? (released.length ? 'Suite à venir' : 'En Cours') : 'Inconnu';
     return {
       entries,
       seasons,
+      seasonGroups,
+      parts,
       movies,
       truncated,
       base,
       episodes: episodesKnown.reduce((s, e) => s + e.episodes, 0),
       episodesIncomplete: episodesKnown.length < seasons.length,
-      saisons: Math.max(seasons.length, 1),
+      saisons: Math.max(seasonGroups.length, 1),
       films: movies.length,
-      // Une seule fiche (même de 48 épisodes) = 1 saison, rien à vérifier.
-      // Plusieurs fiches (ex. 24 + 12 + 12) : une « Part 2 » peut être la
-      // même saison → nombre proposé, à vérifier à la main.
-      needsCheck: seasons.length > 1,
+      // Les « Part X » sont désormais comptées automatiquement : la
+      // remarque du formulaire ne sert qu'à montrer ce qui a été rattaché.
+      needsCheck: false,
       year: Math.min(...entries.map(e => e.year || 9999)) === 9999 ? null : Math.min(...entries.map(e => e.year || 9999)),
       studios: union(entries.map(e => e.studios)),
       genres: union(entries.map(e => e.genres)),
       themes: union(entries.map(e => e.themes)),
       upcoming,
       suiteAnnoncee: upcoming.length > 0,
-      statutDiffusion: airing ? 'En Cours'
-        : entries.length && entries.every(e => e.status === 'cancelled') ? 'Abandonné'
-        : released.some(e => e.status === 'finished') ? 'Terminé'
-        : upcoming.length ? 'En Cours' : 'Inconnu'
+      statutDiffusion
     };
   }
 
   /*
     Compare une fiche de la collection à ce qui a été trouvé.
-    Renvoie { statut: 'valide' | 'a_verifier' | 'incoherent', ecarts: [...] }
-    - incohérent : épisodes ou année clairement différents
-    - à vérifier : saisons ambiguës (plusieurs fiches), petit écart,
-      saison en cours, correspondance incertaine
-    - valide     : tout concorde
+    Renvoie { statut: 'probleme' | 'a_verifier' | 'a_confirmer', ecarts: [...], notes: [...] }
+    - probleme    : épisodes ou année clairement différents
+    - a_verifier  : petit écart, saisons qui ne collent pas, diffusion en
+                    cours, correspondance incertaine
+    - a_confirmer : aucun écart (ou seulement des écarts expliqués par les
+                    règles, ex. « Part 2 » rattachée) → reste à valider à la main
+    `notes` = écarts expliqués (affichés pour info, ils ne comptent pas).
+    « Validé » n'est jamais donné par l'automate : seul un clic le donne.
   */
   function assess(anime, f, { uncertain = false } = {}){
-    const incoherent = [], check = [];
+    const probleme = [], check = [], notes = [];
     if(uncertain) check.push('Correspondance incertaine : vérifie que c\'est le bon anime.');
     if(f.seasons.length === 0 && f.movies.length) {
       // film seul : on ne compare que l'année
     } else {
       const E = f.episodes, e = anime.episodes || 0;
       const diff = Math.abs(e - E);
-      if(f.episodesIncomplete || f.statutDiffusion === 'En Cours'){
-        if(!f.episodesIncomplete && e > E + 30 && E > 0) incoherent.push(`Épisodes : ${e} en base, ${E} sortis d'après la source.`);
+      const enCours = f.statutDiffusion === 'En Cours';
+      if(f.episodesIncomplete || enCours){
+        if(!f.episodesIncomplete && e > E + 30 && E > 0) probleme.push(`Épisodes : ${e} en base, ${E} sortis d'après la source.`);
         else if(diff) check.push(`Épisodes : ${e} en base, ${E}${f.episodesIncomplete ? '+' : ''} d'après la source (diffusion en cours).`);
+        else check.push('Diffusion en cours : le nombre d\'épisodes va encore évoluer.');
       } else if(E > 0 && diff > Math.max(2, Math.round(E * 0.1))){
-        incoherent.push(`Épisodes : ${e} en base, ${E} d'après la source.`);
+        probleme.push(`Épisodes : ${e} en base, ${E} d'après la source.`);
       } else if(diff){
         check.push(`Épisodes : ${e} en base, ${E} d'après la source.`);
       }
       const s = anime.saisons || 1;
+      const partTitles = f.parts.map(p => `« ${p.title} »`).join(', ');
       if(s !== f.saisons){
-        if(f.seasons.length > 1) check.push(`Saisons : ${s} en base, ${f.seasons.length} fiches sur la source (une « Part 2 » peut être la même saison).`);
+        if(f.parts.length && s === f.seasons.length) check.push(`Saisons : ${s} en base, ${f.saisons} d'après la source — ${partTitles} ${f.parts.length > 1 ? 'sont rattachées' : 'est rattachée'} à la saison précédente (une « Part X » n'est pas une nouvelle saison).`);
+        else if(f.seasons.length > 1) check.push(`Saisons : ${s} en base, ${f.saisons} d'après la source (${f.seasons.length} fiches${f.parts.length ? `, dont ${f.parts.length} « Part X » rattachée${f.parts.length > 1 ? 's' : ''}` : ''}).`);
         else check.push(`Saisons : ${s} en base, 1 seule fiche sur la source${(f.episodes || 0) > 30 ? ' (longue série : peut-être découpée en saisons à la diffusion)' : ''}.`);
-      } else if(f.seasons.length > 1){
-        // même nombre : rien à signaler
+      } else if(f.parts.length){
+        notes.push(`${partTitles} : même saison que la précédente (épisodes additionnés).`);
       }
     }
-    if(anime.annee && f.year && Math.abs(anime.annee - f.year) > 1) incoherent.push(`Année : ${anime.annee} en base, ${f.year} d'après la source.`);
+    if(anime.annee && f.year && Math.abs(anime.annee - f.year) > 1) probleme.push(`Année : ${anime.annee} en base, ${f.year} d'après la source.`);
     const films = anime.film || 0;
     if(f.films > films) check.push(`Films : ${films} en base, ${f.films} trouvé(s) dans la suite de la série.`);
     if(f.truncated) check.push('Franchise très longue : seules les 25 premières fiches ont été lues.');
-    // Pas sûr que ce soit le bon anime : on ne conclut pas à une incohérence.
-    const statut = incoherent.length && !uncertain ? 'incoherent' : (incoherent.length || check.length) ? 'a_verifier' : 'valide';
-    return { statut, ecarts: [...incoherent, ...check] };
+    // Pas sûr que ce soit le bon anime : on ne conclut pas à un problème.
+    const statut = probleme.length && !uncertain ? 'probleme' : (probleme.length || check.length) ? 'a_verifier' : 'a_confirmer';
+    return { statut, ecarts: [...probleme, ...check], notes };
   }
 
   // Résumé compact enregistré en base (colonne verif_details).
   function details(f, extra = {}){
-    const brief = e => ({ titre: e.title, annee: e.year, type: e.rawType || e.type, episodes: e.episodes, statut: e.status, mal_id: e.malId });
+    const parts = new Set(f.parts);
+    const brief = e => ({ titre: e.title, annee: e.year, type: e.rawType || e.type, episodes: e.episodes, statut: e.status, mal_id: e.malId, ...(parts.has(e) ? { partie: true } : {}) });
     return {
       source: f.base?.source === 'anilist' ? 'AniList' : 'MyAnimeList',
-      saisons: f.seasons.length, episodes: f.episodes, films: f.films,
+      saisons: f.saisons, nb_fiches: f.seasons.length, episodes: f.episodes, films: f.films,
       statut_diffusion: f.statutDiffusion, suite_annoncee: f.suiteAnnoncee,
       fiches: [...f.seasons, ...f.movies].map(brief),
-      a_venir: f.upcoming.map(brief),
+      a_venir: f.upcoming.map(e => e.title),
       hors_franchise: (f.excluded || []).map(e => e.title),
       ...extra
     };
@@ -350,5 +392,5 @@ const AnimeAPI = (() => {
 
   function configure(opts){ Object.assign(cfg, opts); }
 
-  return { search, franchise, summarize, assess, details, configure, get lastSource(){ return lastSource; } };
+  return { search, franchise, summarize, assess, details, configure, isPart, get lastSource(){ return lastSource; } };
 })();

@@ -53,6 +53,7 @@ const DB = (() => {
       verifStatut: r.verif_statut ?? null,
       verifDetails: r.verif_details ?? null,
       verifAt: r.verif_at ?? null,
+      verifCloture: r.verif_cloture ?? null,
       suiteAnnoncee: !!r.suite_annoncee
     };
   }
@@ -78,6 +79,7 @@ const DB = (() => {
       verif_statut: a.verifStatut ?? null,
       verif_details: a.verifDetails ?? null,
       verif_at: a.verifAt ?? null,
+      verif_cloture: a.verifCloture ?? null,
       suite_annoncee: !!a.suiteAnnoncee
     };
   }

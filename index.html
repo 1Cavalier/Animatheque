@@ -16,6 +16,7 @@
 <script src="config.js" defer></script>
 <script src="vendor/supabase.js" defer></script>
 <script src="db.js" defer></script>
+<script src="verification.js" defer></script>
 <script src="app.js" defer></script>
 <script src="anime-sources.js" defer></script>
 <script src="add-anime.js" defer></script>
@@ -79,6 +80,7 @@
         <option value="annee-desc">Année (récent → ancien)</option>
         <option value="annee-asc">Année (ancien → récent)</option>
         <option value="studio">Par studio</option>
+        <option value="verif" class="admin-option" disabled hidden>Vérification (problèmes d'abord)</option>
       </select>
 
       <div class="segmented segmented--icons" id="view-switch" role="radiogroup" aria-label="Affichage">
@@ -128,9 +130,10 @@
           <option value="tous">Tous les statuts</option>
           <option value="Terminé">Terminé</option>
           <option value="En Cours">En cours</option>
+          <option value="Suite à venir">Suite à venir</option>
           <option value="Abandonné">Abandonné</option>
           <option value="Inconnu">Inconnu</option>
-          <option value="suite">Suite annoncée</option>
+          <option value="suite">Étiquette « Suite annoncée »</option>
         </select>
       </div>
 
@@ -138,10 +141,13 @@
         <span class="filt-label">Vérification</span>
         <select id="filter-verif" class="select">
           <option value="tous">Toutes les fiches</option>
-          <option value="incoherent">! Incohérent</option>
+          <option value="travail">Reste à faire (3 groupes)</option>
+          <option value="probleme">! Problème</option>
           <option value="a_verifier">? À vérifier</option>
-          <option value="valide">✓ Valide</option>
-          <option value="aucun">Non vérifié</option>
+          <option value="a_confirmer">• À confirmer</option>
+          <option value="valide">Validé</option>
+          <option value="non_verifie">Non vérifié</option>
+          <option value="arrete">Arrêté (hors vérification)</option>
         </select>
       </div>
 
@@ -204,7 +210,15 @@
     </div>
   </div>
 
-  <p class="count"><b id="count">0</b> <span id="count-label">anime</span></p>
+  <p class="count"><b id="count">0</b> <span id="count-label">anime</span>
+    <span class="verif-counts admin-only" id="verif-counts" aria-label="Vérification"></span></p>
+  <div class="select-bar admin-only is-hidden" id="select-bar" role="region" aria-label="Validation en lot">
+    <span id="select-count">0 sélectionnée</span>
+    <button type="button" class="link-btn" id="select-all-btn">Tout cocher (À confirmer affichés)</button>
+    <button type="button" class="link-btn" id="select-none-btn">Tout décocher</button>
+    <span class="spacer"></span>
+    <button type="button" class="btn btn-primary btn-sm" id="select-validate-btn">Valider la sélection</button>
+  </div>
 
   <div class="grid" id="grid" data-view="compact">
     <div class="empty">Chargement de la collection…</div>
@@ -443,6 +457,7 @@
               <select class="select" id="form-statut">
                 <option value="Terminé">Terminé</option>
                 <option value="En Cours">En cours</option>
+                <option value="Suite à venir">Suite à venir</option>
                 <option value="Abandonné">Abandonné</option>
                 <option value="Inconnu">Inconnu</option>
               </select>
@@ -468,10 +483,13 @@
               <label for="form-verif">Vérification</label>
               <select class="select" id="form-verif">
                 <option value="">Non vérifié</option>
-                <option value="valide">✓ Valide</option>
+                <option value="probleme">! Problème</option>
                 <option value="a_verifier">? À vérifier</option>
-                <option value="incoherent">! Incohérent</option>
+                <option value="a_confirmer">• À confirmer</option>
+                <option value="valide">Validé (par moi)</option>
               </select>
+              <button type="button" class="btn btn-ghost btn-sm form-close-alert is-hidden" id="form-close-alert">Pris en compte / Clore</button>
+              <p class="form-verif-note is-hidden" id="form-verif-note"></p>
             </div>
             <div class="form-row">
               <span class="label">&nbsp;</span>

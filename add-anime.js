@@ -12,7 +12,7 @@ let duplicateAcknowledged = false;
 let saving = false;
 let prefillToken = 0;            // annule un pré-remplissage devenu inutile
 // Infos de vérification non visibles dans le formulaire (id MAL, détails).
-let pendingMeta = { malId: null, verifDetails: null, verifAt: null, verifInitial: '' };
+let pendingMeta = { malId: null, verifDetails: null, verifAt: null, verifInitial: '', verifCloture: null };
 
 /* ---------- Doublons ---------- */
 function findInCollection(...titles){
@@ -175,24 +175,26 @@ function resetAutoFill(data = {}){
 
 function saisonsHint(summary, sourceName){
   const el = $('saisons-hint');
-  if(!summary || (!summary.needsCheck && !summary.films && !summary.episodesIncomplete && !summary.truncated)){
+  if(!summary || (summary.seasons.length < 2 && !summary.films && !summary.episodesIncomplete && !summary.truncated)){
     el.replaceChildren();
     el.classList.add('is-hidden');
     return;
   }
   const head = document.createElement('strong');
-  head.textContent = summary.needsCheck
-    ? `⚠ Saisons à vérifier : ${summary.seasons.length} fiches trouvées sur ${sourceName}`
+  const n = summary.seasons.length;
+  head.textContent = n > 1
+    ? `Trouvé sur ${sourceName} : ${summary.saisons} saison${summary.saisons > 1 ? 's' : ''} (${n} fiches)`
     : `Trouvé sur ${sourceName}`;
   const list = document.createElement('ul');
+  const parts = new Set(summary.parts);
   for(const e of [...summary.seasons, ...summary.movies]){
     const li = document.createElement('li');
     const eps = e.type === 'Movie' ? 'film' : (e.episodes === null ? '? ép. (en cours)' : `${e.episodes} ép.`);
-    li.textContent = `${e.year || '?'} · ${e.rawType || e.type} · ${eps} — ${e.title}`;
+    li.textContent = `${parts.has(e) ? '↳ ' : ''}${e.year || '?'} · ${e.rawType || e.type} · ${eps} — ${e.title}${parts.has(e) ? ' (même saison que la précédente)' : ''}`;
     list.append(li);
   }
   const notes = [];
-  if(summary.needsCheck) notes.push('Une « Part 2 » ou un 2e cour peut compter comme la même saison : corrige le nombre si besoin.');
+  if(summary.parts.length) notes.push('Les « Part X » / « 2nd Cour » sont rattachées à la saison précédente : leurs épisodes s\'additionnent, le nombre de saisons ne change pas.');
   if(summary.episodesIncomplete) notes.push('Une saison est en cours : son nombre d\'épisodes n\'est pas encore connu.');
   if(summary.truncated) notes.push('Franchise très longue : seules les 25 premières fiches ont été lues.');
   const p = document.createElement('p');
@@ -224,22 +226,27 @@ async function enrichFromFranchise(entry){
     autoSet('form-themes', f.themes);
     $('form-statut').value = f.statutDiffusion;
     $('form-suite').checked = f.suiteAnnoncee;
-    // Pastille : plusieurs fiches = saisons à vérifier, sinon valide.
-    const ecarts = f.needsCheck ? [`Saisons : ${f.seasons.length} fiches sur la source, nombre à confirmer (une « Part 2 » peut être la même saison).`] : [];
-    if(f.episodesIncomplete) ecarts.push('Diffusion en cours : nombre d\'épisodes à compléter.');
-    const verif = ecarts.length ? 'a_verifier' : 'valide';
-    if($('form-verif').value === pendingMeta.verifInitial) $('form-verif').value = verif;
+    // Pastille : mêmes règles que la vérification de la collection. Le
+    // formulaire est rempli depuis la source, donc en général « À confirmer »
+    // (ou « À vérifier » si la diffusion est en cours). Jamais « Validé ».
+    const verdict = AnimeAPI.assess({ episodes: f.episodes, saisons: f.saisons, annee: f.year, film: f.films }, f);
+    const ecarts = verdict.ecarts;
+    if(f.episodesIncomplete && !ecarts.length) ecarts.push('Diffusion en cours : nombre d\'épisodes à compléter.');
+    const verif = ecarts.length ? 'a_verifier' : 'a_confirmer';
+    if($('form-verif').value === pendingMeta.verifInitial && $('form-visionnage').value !== 'Arrêté') $('form-verif').value = verif;
     pendingMeta = {
       malId: base.malId || null,
-      verifDetails: AnimeAPI.details(f, { correspondance: 'choix manuel', titre_source: base.title, ecarts, modifs: [] }),
+      verifDetails: AnimeAPI.details(f, { correspondance: 'choix manuel', titre_source: base.title, ecarts, notes: verdict.notes, modifs: [] }),
       verifAt: new Date().toISOString(),
-      verifInitial: verif
+      verifInitial: verif,
+      verifCloture: null
     };
+    updateVerifControls();
     updateMalPreview();
     saisonsHint(f, sourceName);
     const n = f.seasons.length;
-    prefillStatus(f.needsCheck
-      ? `✓ Infos récupérées sur ${sourceName} (${n} saisons, ${f.episodes} ép.) — vérifie le nombre de saisons en bas.`
+    prefillStatus(n > 1
+      ? `✓ Infos récupérées sur ${sourceName} (${f.saisons} saison${f.saisons > 1 ? 's' : ''}, ${f.episodes} ép.) — vérifie-les en bas.`
       : `✓ Infos récupérées sur ${sourceName} — vérifie-les en bas.`, true);
   } catch(err){
     if(token === prefillToken) prefillStatus(`Analyse des saisons impossible (${err.message}) : les infos de la fiche choisie sont gardées, vérifie les saisons à la main.`);
@@ -397,9 +404,27 @@ function fillForm(p = {}){
   $('form-favori').checked = !!p.favori;
   $('form-verif').value = p.verifStatut || '';
   $('form-suite').checked = !!p.suiteAnnoncee;
-  pendingMeta = { malId: p.malId ?? null, verifDetails: p.verifDetails ?? null, verifAt: p.verifAt ?? null, verifInitial: p.verifStatut || '' };
+  pendingMeta = { malId: p.malId ?? null, verifDetails: p.verifDetails ?? null, verifAt: p.verifAt ?? null, verifInitial: p.verifStatut || '', verifCloture: p.verifCloture ?? null };
   resetAutoFill(p);
   updateMalPreview();
+  updateVerifControls();
+}
+
+// Bouton « Pris en compte / Clore » et note sous le champ Vérification.
+function updateVerifControls(){
+  const arrete = $('form-visionnage').value === 'Arrêté';
+  const v = $('form-verif').value;
+  $('form-verif').disabled = arrete;
+  show($('form-close-alert'), !arrete && Verification.WORK_GROUPS.includes(v));
+  $('form-close-alert').textContent = v === 'a_confirmer' ? '✓ Valider' : 'Pris en compte / Clore';
+  const note = $('form-verif-note');
+  const c = pendingMeta.verifCloture;
+  const text = arrete ? 'Arrêté : fiche hors vérification (aucune pastille, aucune alerte).'
+    : (v === 'valide' && pendingMeta.verifInitial !== 'valide') ? 'Sera validée à l\'enregistrement (date et écarts actuels gardés en trace).'
+    : (v === 'valide' && c?.date) ? `Validée le ${new Date(c.date).toLocaleDateString('fr-FR')}.`
+    : '';
+  note.textContent = text;
+  show(note, !!text);
 }
 
 function showAddForm(){
@@ -491,9 +516,13 @@ async function confirmAddAnime(){
     favori: $('form-favori').checked,
     coverImage,
     malId: pendingMeta.malId,
-    verifStatut: $('form-verif').value || null,
+    verifStatut: $('form-visionnage').value === 'Arrêté' ? null : ($('form-verif').value || null),
     verifDetails: pendingMeta.verifDetails,
     verifAt: $('form-verif').value !== pendingMeta.verifInitial ? new Date().toISOString() : pendingMeta.verifAt,
+    // Passage à « Validé » (bouton Clore/Valider ou choix dans la liste) : trace de clôture.
+    verifCloture: ($('form-verif').value === 'valide' && pendingMeta.verifInitial !== 'valide')
+      ? Verification.closePatch({ verifStatut: pendingMeta.verifInitial || null, verifDetails: pendingMeta.verifDetails }).verifCloture
+      : pendingMeta.verifCloture,
     suiteAnnoncee: $('form-suite').checked
   };
 
@@ -619,6 +648,9 @@ $('confirm-add-btn').addEventListener('click', confirmAddAnime);
 $('form-delete-btn').addEventListener('click', deleteFromForm);
 $('form-titre').addEventListener('input', () => { duplicateAcknowledged = false; updateMalPreview(); });
 $('form-cover-url').addEventListener('input', debounce(updateMalPreview, 300));
+$('form-verif').addEventListener('change', updateVerifControls);
+$('form-visionnage').addEventListener('change', updateVerifControls);
+$('form-close-alert').addEventListener('click', () => { $('form-verif').value = 'valide'; updateVerifControls(); });
 
 $('add-watchlist-btn').addEventListener('click', openWatchlistModal);
 $('watchlist-search-btn').addEventListener('click', searchMALForWatchlist);
