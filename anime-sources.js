@@ -256,11 +256,74 @@ const AnimeAPI = (() => {
         if((l.relation === 'Sequel' || l.relation === 'Prequel') && !seen.has(l.id)) queue.push(l.id);
       }
     }
-    const entries = [...seen.values()].sort((a, b) =>
+    const byDate = list => [...list].sort((a, b) =>
       (a.year ?? 9999) - (b.year ?? 9999) || (a.malId ?? a.alId) - (b.malId ?? b.alId));
-    const summary = summarize(entries, seen.size >= MAX_ENTRIES && queue.length > 0);
+    const entries = byDate(seen.values());
+    const truncated = seen.size >= MAX_ENTRIES && queue.length > 0;
+    const summary = summarize(entries, truncated);
     summary.excluded = stopped;
+    summary.start = seen.get(startId);
+
+    // Périmètre « même série » : on ne traverse pas une fiche dont le titre
+    // principal change (Fate/Zero → Fate/stay night, Dragon Ball → Dragon
+    // Ball Z…). Le périmètre complet reste disponible : la vérification
+    // choisit celui qui correspond à ta fiche (voir Verification.pickScope).
+    const start = seen.get(startId);
+    const core = new Map([[startId, start]]);
+    const coreQueue = [start];
+    const rootStopped = new Map();
+    while(coreQueue.length){
+      const cur = coreQueue.shift();
+      for(const l of cur.links){
+        if(l.relation !== 'Sequel' && l.relation !== 'Prequel') continue;
+        const next = seen.get(l.id);
+        if(!next || core.has(l.id)) continue;
+        if(sameSeries(start, next)){ core.set(l.id, next); coreQueue.push(next); }
+        else rootStopped.set(l.id, next);
+      }
+    }
+    if(core.size < seen.size){
+      const c = summarize(byDate(core.values()), truncated);
+      const outside = entries.filter(e => !core.has(source === 'anilist' ? e.alId : e.malId));
+      c.excluded = [...stopped, ...outside.map(e => ({ ...e, reason: rootStopped.has(source === 'anilist' ? e.alId : e.malId) ? 'autre série (le titre change)' : 'au-delà d\'une autre série' }))];
+      c.start = start;
+      c.outside = outside;
+      summary.core = c;
+    }
     return summary;
+  }
+
+  /*
+    Titre principal d'une fiche : le titre sans les marques de saison
+    (« Season 2 », « 2nd Season », « II », « Part 2 », « Final Season »…),
+    et sans le sous-titre après « : » ou « - » quand ce qui précède est assez
+    long (« Naruto: Shippuuden » → naruto, « Re:Zero kara… » → rezerokara…).
+    Deux fiches sont de la même série si l'un de leurs titres principaux est identique.
+  */
+  const SEASON_MARKS = [
+    /\(\s*(?:tv|\d{4})\s*\)/gi,
+    /\b(?:season|saison|series)\s*\d+\b/gi,
+    /\b\d+\s*(?:st|nd|rd|th|e|ème)\s+(?:season|saison)\b/gi,
+    /\b(?:second|third|fourth|fifth|sixth|final|the final)\s+(?:season|saison|chapters?)\b/gi,
+    /\b(?:part|partie|cour)\s*(?:\d+|[ivx]+)\b/gi,
+    /\b(?:2nd|3rd|[4-9]th|second|third)\s+(?:cour|part)\b/gi,
+    /\s(?:ii|iii|iv|v|vi|vii|viii|ix|x)\b/gi,
+    /\s\d{1,2}\s*$/g
+  ];
+  function rootKey(title){
+    let t = String(title || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+    for(const re of SEASON_MARKS) t = t.replace(re, ' ');
+    const key = v => v.replace(/[^a-z0-9]+/g, '');
+    const cut = t.split(/\s*[:：]\s*|\s+-\s+/)[0];
+    return key(cut).length >= 4 ? key(cut) : key(t);
+  }
+  function rootKeys(e){
+    return new Set([e.title, e.titleEnglish, e.titleRomaji].filter(Boolean).map(rootKey).filter(Boolean));
+  }
+  function sameSeries(a, b){
+    const ra = rootKeys(a);
+    for(const k of rootKeys(b)) if(ra.has(k)) return true;
+    return false;
   }
 
   const union = lists => [...new Set(lists.flat().filter(Boolean))];
@@ -288,10 +351,24 @@ const AnimeAPI = (() => {
   function groupSeasons(tvEntries){
     const groups = [];
     for(const e of tvEntries){
-      if(groups.length && isPart(e)) groups[groups.length - 1].push(e);
+      const last = groups[groups.length - 1];
+      if(last && (isPart(e) || isContinuation(last[0], e))) last.push(e);
       else groups.push([e]);
     }
     return groups;
+  }
+
+  /*
+    « Sword Art Online: Alicization - War of Underworld » après « Sword Art
+    Online: Alicization », « Bleach: Sennen Kessen-hen - Ketsubetsu-tan »
+    après « Bleach: Sennen Kessen-hen » : le titre de la saison, puis « - »
+    et un sous-titre = deuxième partie de la même saison (comme une « Part 2 »).
+    Un simple « : » (« Kimetsu no Yaiba: Yuukaku-hen ») reste une nouvelle saison.
+  */
+  const lowTitles = e => [e.title, e.titleEnglish, e.titleRomaji].filter(Boolean).map(t => String(t).toLowerCase().trim());
+  function isContinuation(head, e){
+    const heads = lowTitles(head);
+    return lowTitles(e).some(t => heads.some(h => h.length >= 6 && t.startsWith(h) && /^\s*[-–—]\s*\S/.test(t.slice(h.length))));
   }
 
   // Applique les règles de la collection : 1 fiche TV/ONA = 1 saison (sauf
@@ -370,7 +447,9 @@ const AnimeAPI = (() => {
       const s = anime.saisons || 1;
       const partTitles = f.parts.map(p => `« ${p.title} »`).join(', ');
       if(s !== f.saisons){
-        if(f.parts.length && s === f.seasons.length) check.push(`Saisons : ${s} en base, ${f.saisons} d'après la source — ${partTitles} ${f.parts.length > 1 ? 'sont rattachées' : 'est rattachée'} à la saison précédente (une « Part X » n'est pas une nouvelle saison).`);
+        // Écart expliqué uniquement par des « Part X » comptées comme saisons :
+        // pas d'alerte, la vérification corrige le nombre de saisons.
+        if(f.parts.length && s > f.saisons && s <= f.seasons.length) notes.push(`Saisons : ${s} en base, ${f.saisons} d'après la règle « Part X » — ${partTitles} ${f.parts.length > 1 ? 'sont rattachées' : 'est rattachée'} à la saison précédente.`);
         else if(f.seasons.length > 1) check.push(`Saisons : ${s} en base, ${f.saisons} d'après la source (${f.seasons.length} fiches${f.parts.length ? `, dont ${f.parts.length} « Part X » rattachée${f.parts.length > 1 ? 's' : ''}` : ''}).`);
         else check.push(`Saisons : ${s} en base, 1 seule fiche sur la source${(f.episodes || 0) > 30 ? ' (longue série : peut-être découpée en saisons à la diffusion)' : ''}.`);
       } else if(f.parts.length){
@@ -404,6 +483,7 @@ const AnimeAPI = (() => {
   }
 
   function configure(opts){ Object.assign(cfg, opts); }
+  function clearCache(){ fullCache.clear(); }
 
-  return { search, franchise, summarize, assess, details, configure, isPart, get lastSource(){ return lastSource; } };
+  return { search, franchise, summarize, assess, details, configure, clearCache, isPart, isContinuation, sameSeries, rootKey, get lastSource(){ return lastSource; } };
 })();

@@ -61,7 +61,7 @@ async function loadAnimes(){
   }
   return all.map(r => ({
     id: r.id, titre: r.titre, titreOriginal: r.titre_original, episodes: r.episodes, saisons: r.saisons,
-    annee: r.annee, film: r.film, genres: r.genres || [], themes: r.themes || [],
+    annee: r.annee, film: r.film, genres: r.genres || [], themes: r.themes || [], studios: r.studios || [],
     statutDiffusion: r.statut_diffusion, statutVisionnage: r.statut_visionnage, coverImage: r.cover_image,
     verifStatut: r.verif_statut, verifCloture: r.verif_cloture
   }));
@@ -71,9 +71,12 @@ async function loadAnimes(){
 // par un secret de l'Action. Ne jamais la mettre dans le site.
 async function applyResult(r){
   const key = process.env.SUPABASE_SERVICE_KEY;
+  // Fiche validée par toi : on ne touche pas à ses données (seul le
+  // statut de diffusion suit la source, ex. « Suite à venir »).
+  const change = r.statut === 'valide' ? (r.change.statut_diffusion ? { statut_diffusion: r.change.statut_diffusion } : {}) : r.change;
   const row = r.exclu ? { verif_statut: null } : {
     verif_statut: r.statut, verif_details: r.details, verif_at: new Date().toISOString(),
-    mal_id: r.mal_id, suite_annoncee: r.suite_annoncee, ...r.change
+    mal_id: r.mal_id, suite_annoncee: r.suite_annoncee, ...change
   };
   const res = await fetch(`${SB_URL}/rest/v1/animes?id=eq.${r.id}`, {
     method: 'PATCH',
@@ -83,11 +86,25 @@ async function applyResult(r){
   if(!res.ok) throw new Error(`écriture #${r.id} : HTTP ${res.status} ${await res.text()}`);
 }
 
+// Import d'origine (data/) : sert à repérer les champs corrigés à la main.
+function loadOriginals(){
+  const win = {};
+  const c = { window: win };
+  vm.createContext(c);
+  for(let i = 1; ; i++){
+    const f = path.join(__dirname, '..', 'data', `animes-part${i}.js`);
+    if(!fs.existsSync(f)) break;
+    vm.runInContext(fs.readFileSync(f, 'utf8'), c, { filename: f });
+  }
+  return new Map((win.ANIMES_PARTS || []).flat().map(a => [a.id, a]));
+}
+
 async function main(){
   const apply = process.env.APPLY === '1' || process.env.APPLY === 'true';
   if(apply && !process.env.SUPABASE_SERVICE_KEY) throw new Error('APPLY=1 demande le secret SUPABASE_SERVICE_KEY');
 
   let animes = await loadAnimes();
+  const originals = loadOriginals();
   // Frontières entre tes fiches (Naruto / Boruto, SAO / SAO Progressive…).
   const isOtherFor = Verification.makeOwnerIndex(animes);
 
@@ -97,12 +114,28 @@ async function main(){
   }
   if(process.env.LIMIT) animes = animes.slice(0, Number(process.env.LIMIT));
 
+  // Jikan (MyAnimeList) répond-il ? Sinon tout passera par AniList
+  // (pas de genres/thèmes ajoutés dans ce cas).
+  try{
+    const r = await fetch('https://api.jikan.moe/v4/anime/1');
+    console.log(`Jikan : HTTP ${r.status}${r.ok ? ' (MyAnimeList disponible)' : ' — AniList en secours'}`);
+  } catch(err){ console.log(`Jikan injoignable (${err.message}) — AniList en secours`); }
+
+  // Reprise : RESUME=1 saute les fiches déjà présentes (sans erreur) dans results.json.
   const out = [];
+  if(process.env.RESUME && fs.existsSync('results.json')){
+    const prev = JSON.parse(fs.readFileSync('results.json', 'utf8')).filter(r => !r.error);
+    out.push(...prev);
+    const done = new Set(prev.map(r => r.id));
+    animes = animes.filter(a => !done.has(a.id));
+    console.log(`Reprise : ${done.size} fiche(s) déjà faites.`);
+  }
   const started = Date.now();
   for(const [i, a] of animes.entries()){
     const label = `[${i + 1}/${animes.length}] #${a.id} ${a.titre}`;
     try{
       const r = await Verification.verifyAnime(AnimeAPI, a, { isOther: isOtherFor(a), isMine: isOtherFor.mineFor(a) });
+      Verification.protectManual(r, a, originals.get(a.id) || null);
       if(r.exclu){
         out.push(r);
         console.log(`${label} → ignoré (Arrêté)`);

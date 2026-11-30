@@ -47,6 +47,21 @@ const Verification = (() => {
     return [d.nb_fiches ?? d.saisons ?? '', d.episodes ?? '', d.films ?? '', avenir.join(';')].join('|');
   }
 
+  /*
+    La source a-t-elle changé depuis la validation ? Oui s'il y a plus de
+    fiches (nouvelle saison), un autre nombre d'épisodes, plus de films ou
+    une nouvelle suite annoncée (une suite qui sort ajoute une fiche : elle
+    est vue par le nombre de fiches ou de films).
+  */
+  function sourceChanged(before, now){
+    if(before === now) return false;
+    const [fb, eb, mb, ab] = String(before).split('|');
+    const [fn, en, mn, an] = String(now).split('|');
+    if(fb !== fn || eb !== en || mb !== mn) return true;
+    const A = new Set((ab || '').split(';').filter(Boolean));
+    return (an || '').split(';').filter(Boolean).some(t => !A.has(t));
+  }
+
   // Valider / Clore : la fiche passe en « Validé » avec une trace.
   function closePatch(a, now = new Date()){
     const d = a.verifDetails;
@@ -75,7 +90,7 @@ const Verification = (() => {
       // Alerte close : on ne la rouvre que si la source a changé depuis.
       const before = anime.verifCloture?.empreinte;
       const now = fingerprint(result.details);
-      if(before && now && before === now) return 'valide';
+      if(before && now && !sourceChanged(before, now)) return 'valide';
     }
     return result.statut;
   }
@@ -155,13 +170,52 @@ const Verification = (() => {
   }
 
   /*
+    Choix du périmètre : la fiche de ta collection définit ce qu'elle couvre.
+    franchise() renvoie le périmètre complet (tous les liens suite/préquelle,
+    sauf tes autres fiches) et, si le titre principal change en route, un
+    périmètre « même série » (f.core). On garde celui dont le total
+    d'épisodes correspond à ta fiche ; sinon, le périmètre « même série »,
+    et la fiche est signalée comme ambiguë (rien n'est corrigé).
+  */
+  const near = (x, y) => Math.abs((x || 0) - (y || 0)) <= Math.max(2, Math.round((y || 0) * 0.1));
+  // « 220 en base = Naruto seul ? » : le nombre en base correspond-il aux
+  // premières saisons seulement ?
+  function prefixHint(e, f){
+    let sum = 0;
+    for(const [i, g] of f.seasonGroups.entries()){
+      sum += g.reduce((s, x) => s + (x.episodes || 0), 0);
+      if(sum === e && i < f.seasonGroups.length - 1) return ` ${e} en base = « ${f.seasonGroups.slice(0, i + 1).map(g => g[0].title).join(' » + « ')} » seul${i ? 's' : ''} ?`;
+    }
+    return '';
+  }
+  function pickScope(a, full){
+    const core = full.core;
+    if(!core) return { f: full, ambigu: null, note: null };
+    const outsideTitles = core.outside.map(e => e.title).join(', ');
+    const e = a.episodes || 0;
+    if(!near(e, core.episodes) && near(e, full.episodes))
+      return { f: full, ambigu: null, note: `Ta fiche couvre aussi ${outsideTitles} (${full.episodes} ép. au total = ta fiche).` };
+    if(near(e, core.episodes) || core.episodes === full.episodes) return { f: core, ambigu: null, note: null };
+    return { f: core, note: null,
+      ambigu: `Franchise complexe : ${core.episodes} ép. pour la série seule, ${full.episodes} en ajoutant ${outsideTitles} ; ${e} en base.${prefixHint(e, core)} Valeurs laissées telles quelles, à trancher.` };
+  }
+
+  // Franchise « longue ou complexe » : plus de 3 saisons, plus de 100
+  // épisodes, ou une frontière (autre fiche, autre série) rencontrée.
+  const isComplex = (f, full) => f.seasonGroups.length > 3 || f.episodes > 100
+    || (full.excluded || []).length > 0 || !!full.core;
+
+  /*
     Vérifie UNE fiche (format camelCase du site) auprès des sources.
     api     : AnimeAPI (anime-sources.js)
     isOther : (fiche source) => true si elle appartient à un AUTRE anime
               de la collection (Naruto → Boruto…)
     Renvoie { id, statut, mal_id, suite_annoncee, change, details }
     ou { id, exclu: 'Arrêté' } pour une fiche hors vérification.
-    `statut` est le verdict brut : passer ensuite par decide().
+    `change` = corrections sûres (noms de colonnes de la base) ; `statut`
+    est le verdict APRÈS ces corrections, à passer ensuite par decide().
+    Fonction réutilisable telle quelle par une future Action de détection
+    des suites (elle ne lit ni n'écrit la base).
   */
   async function verifyAnime(api, a, { isOther = null, isMine = null } = {}){
     if(isExcluded(a)) return { id: a.id, exclu: 'Arrêté' };
@@ -172,42 +226,120 @@ const Verification = (() => {
     }
     // Les préquelles sorties avant ta fiche n'en font pas partie.
     const minYear = a.annee && !m.uncertain ? a.annee - 1 : null;
-    const f = await api.franchise(m.entry, { isOther, minYear });
-    const verdict = api.assess(a, f, { uncertain: m.uncertain });
+    const full = await api.franchise(m.entry, { isOther, minYear });
+    const scope = pickScope(a, full);
+    const f = scope.f;
+    const complex = isComplex(f, full);
+    const sure = !m.uncertain && !scope.ambigu;
+    const finished = f.statutDiffusion !== 'En Cours' && !f.episodesIncomplete && !f.truncated;
 
     const change = {};
     const modifs = [];
+    const corrections = {};
+    const fixed = { ...a };
+    const set = (col, key, value, label) => {
+      const txt = `${label} : ${Array.isArray(a[key]) ? a[key].join(', ') || '—' : a[key] ?? '—'} → ${Array.isArray(value) ? value.join(', ') : value}`;
+      change[col] = value; fixed[key] = value; modifs.push(txt);
+      corrections[col] = { key, label, avant: a[key] ?? null, apres: value, texte: txt };
+    };
+
+    // ---- Corrections des données factuelles (seulement si sûr) ----
+    if(sure && finished && f.seasons.length){
+      const E = f.episodes, e = a.episodes || 0;
+      const byCover = m.how === 'jaquette';
+      // Épisodes : petit écart si la correspondance est sûre ; gros écart
+      // seulement si la jaquette est exactement celle de la source et que la
+      // série est simple (une seule saison, rien d'exclu).
+      if(E > 0 && e !== E && !complex){
+        const small = near(e, E);
+        const simpleBig = byCover && f.seasonGroups.length === 1 && !(full.excluded || []).length;
+        if(small || simpleBig) set('episodes', 'episodes', E, 'Épisodes');
+      }
+      // Saisons : uniquement quand les épisodes collent (même périmètre).
+      const s = a.saisons || 1;
+      if(s !== f.saisons && fixed.episodes === E){
+        const onlyParts = f.parts.length && s > f.saisons && s <= f.seasons.length;
+        const longEntry = f.seasons.some(x => (x.episodes || 0) > 30);
+        if(onlyParts || (!complex && !longEntry)) set('saisons', 'saisons', f.saisons, onlyParts ? 'Saisons (règle « Part X »)' : 'Saisons');
+      }
+      // Films de la série couverte par la fiche (jamais pour une franchise complexe).
+      const films = a.film || 0;
+      if(!complex && f.films > films && fixed.episodes === E) set('film', 'film', f.films, 'Films');
+      // Année de la première saison.
+      if(!complex && f.year && a.annee && a.annee !== f.year && (Math.abs(a.annee - f.year) <= 1 || byCover)) set('annee', 'annee', f.year, 'Année');
+      // Studios : seulement si la fiche n'en a aucun.
+      if(!(a.studios || []).length && f.studios.length) set('studios', 'studios', f.studios, 'Studios');
+    }
     // Genres/thèmes : seulement depuis MyAnimeList (AniList en a d'autres).
     if(!m.uncertain && (f.base || m.entry).source === 'jikan'){
       const have = new Set((a.genres || []).map(titleKey));
       const addG = f.genres.filter(g => !have.has(titleKey(g)));
       const haveT = new Set((a.themes || []).map(titleKey));
       const addT = f.themes.filter(t => !haveT.has(titleKey(t)));
-      if(addG.length){ change.genres = [...a.genres, ...addG]; modifs.push(`Genres ajoutés : ${addG.join(', ')}`); }
-      if(addT.length){ change.themes = [...a.themes, ...addT]; modifs.push(`Thèmes ajoutés : ${addT.join(', ')}`); }
+      if(addG.length){ change.genres = [...(a.genres || []), ...addG]; modifs.push(`Genres ajoutés : ${addG.join(', ')}`); }
+      if(addT.length){ change.themes = [...(a.themes || []), ...addT]; modifs.push(`Thèmes ajoutés : ${addT.join(', ')}`); }
     }
-    if(!m.uncertain){
+    if(!m.uncertain && !scope.ambigu){
       const next = nextDiffusion(a.statutDiffusion, f);
       if(next && next !== a.statutDiffusion){
         change.statut_diffusion = next;
         modifs.push(`Diffusion : ${a.statutDiffusion} → ${next}`);
       }
     }
+
+    // Verdict sur la fiche corrigée.
+    const verdict = api.assess(fixed, f, { uncertain: m.uncertain });
+    const notes = [...verdict.notes];
+    if(scope.note) notes.push(scope.note);
+    let ecarts = verdict.ecarts;
+    let statut = verdict.statut;
+    if(scope.ambigu){ ecarts = [scope.ambigu, ...ecarts]; statut = statut === 'a_confirmer' ? 'a_verifier' : statut; }
+    // Franchise longue/complexe : jamais « Problème » sur un simple calcul
+    // d'épisodes ou de saisons, on explique et on laisse trancher.
+    if(complex && statut === 'probleme' && !m.uncertain && !ecarts.some(x => x.startsWith('Année'))){
+      statut = 'a_verifier';
+    }
+    if(complex) ecarts = ecarts.map(x => x.startsWith('Épisodes') ? `${x}${prefixHint(fixed.episodes || 0, f)} Franchise longue/complexe (${f.seasons.length} fiche${f.seasons.length > 1 ? 's' : ''} TV) : laissé tel quel.` : x);
     const base = f.base || m.entry;
     return {
       id: a.id,
-      statut: verdict.statut,
+      statut,
       mal_id: base.malId || null,
       suite_annoncee: f.suiteAnnoncee,
       change,
+      corrections,
+      complexe: complex,
       details: api.details(f, {
         correspondance: m.how,
         titre_source: base.title,
-        ecarts: verdict.ecarts,
-        notes: verdict.notes,
+        ecarts,
+        notes,
         modifs
       })
     };
+  }
+
+  /*
+    Tes champs sont intouchables : une correction d'épisodes, saisons,
+    films, année ou studios est abandonnée si la valeur actuelle diffère de
+    l'import d'origine (dossier data/), c.-à-d. si tu l'as corrigée à la
+    main, ou si la fiche a été ajoutée après l'import. L'écart est alors
+    signalé (« À vérifier ») au lieu d'être corrigé.
+    original : la fiche d'origine (camelCase) ou null. Modifie `result`.
+  */
+  const sameVal = (x, y) => JSON.stringify(x ?? null) === JSON.stringify(y ?? null);
+  function protectManual(result, anime, original){
+    if(!result || result.exclu || !result.corrections) return result;
+    for(const [col, c] of Object.entries(result.corrections)){
+      if(original && sameVal(original[c.key], anime[c.key])) continue;
+      delete result.change[col];
+      delete result.corrections[col];
+      const d = result.details;
+      d.modifs = (d.modifs || []).filter(x => x !== c.texte);
+      d.ecarts = [...(d.ecarts || []), `${c.label} : ${Array.isArray(c.avant) ? c.avant.join(', ') : c.avant ?? '—'} en base (${original ? 'corrigé à la main' : 'fiche ajoutée après l\'import'}), ${Array.isArray(c.apres) ? c.apres.join(', ') : c.apres} d'après la source — laissé tel quel.`];
+      if(result.statut === 'a_confirmer') result.statut = 'a_verifier';
+    }
+    return result;
   }
 
   // Statut de diffusion proposé d'après la source (null = ne rien changer).
@@ -221,7 +353,7 @@ const Verification = (() => {
     return f.statutDiffusion;
   }
 
-  return { GROUPS, WORK_GROUPS, isExcluded, group, fingerprint, closePatch, decide, findMatch, verifyAnime, nextDiffusion, titleKey, makeOwnerIndex };
+  return { GROUPS, WORK_GROUPS, isExcluded, group, fingerprint, sourceChanged, closePatch, decide, findMatch, pickScope, isComplex, verifyAnime, protectManual, nextDiffusion, titleKey, makeOwnerIndex };
 })();
 
 if(typeof module !== 'undefined') module.exports = Verification;

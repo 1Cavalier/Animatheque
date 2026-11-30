@@ -210,7 +210,10 @@ async function enrichFromFranchise(entry){
   const sourceName = SOURCE_LABEL[entry.source];
   prefillStatus(`Analyse des saisons sur ${sourceName}…`);
   try{
-    const f = await AnimeAPI.franchise(entry);
+    // On s'arrête quand le titre principal change (Fate/Zero ≠ Fate/stay
+    // night, Dragon Ball ≠ Dragon Ball Z) : les autres séries sont listées à part.
+    const full = await AnimeAPI.franchise(entry);
+    const f = full.core || full;
     if(token !== prefillToken) return;
     const base = f.base;
     const baseOriginal = base.titleRomaji && titleKey(base.titleRomaji) !== titleKey(base.title) ? base.titleRomaji : '';
@@ -541,7 +544,8 @@ async function confirmAddAnime(){
     verifCloture: ($('form-verif').value === 'valide' && pendingMeta.verifInitial !== 'valide')
       ? Verification.closePatch({ verifStatut: pendingMeta.verifInitial || null, verifDetails: pendingMeta.verifDetails }).verifCloture
       : pendingMeta.verifCloture,
-    suiteAnnoncee: $('form-suite').checked
+    // « Suite à venir » implique « suite annoncée » (champ gardé synchronisé)
+    suiteAnnoncee: $('form-suite').checked || $('form-statut').value === 'Suite à venir'
   };
 
   // Si l'anime était dans "À voir" (bouton "J'ai vu", ou ajouté depuis la

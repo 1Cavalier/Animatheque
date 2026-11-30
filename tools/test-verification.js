@@ -44,10 +44,10 @@ test('S1 (12) + « 2nd Season » (12) = 2 saisons (vraie saison 2)', () => {
   assert.strictEqual(AnimeAPI.assess({ episodes: 24, saisons: 1, annee: 2018 }, f).statut, 'a_verifier');
 });
 
-test('Écart de saisons dû seulement à une « Part 2 » comptée en base → à vérifier, message explicite', () => {
+test('Écart de saisons dû seulement à une « Part 2 » comptée en base → pas d\'alerte (note)', () => {
   const f = AnimeAPI.summarize([E('Hero Saga', 2019, 24), E('Hero Saga Season 2', 2021, 12), E('Hero Saga Season 2 Part 2', 2022, 12)]);
   const v = AnimeAPI.assess({ episodes: 48, saisons: 3, annee: 2019 }, f);
-  assert.strictEqual(v.statut, 'a_verifier'); assert.match(v.ecarts[0], /n'est pas une nouvelle saison/);
+  assert.strictEqual(v.statut, 'a_confirmer'); assert.strictEqual(v.ecarts.length, 0); assert.match(v.notes[0], /Part X/);
 });
 
 test('Variantes reconnues comme « Part X »', () => {
@@ -194,6 +194,109 @@ test('Fiche « Arrêté » : exclue (aucune pastille, aucune recherche)', async 
     assert.strictEqual(fate.details.episodes, 25, JSON.stringify(fate.details));
     assert.strictEqual(fate.details.saisons, 2);
     assert.strictEqual(fate.statut, 'a_confirmer', JSON.stringify(fate.details.ecarts));
+  });
+
+  // ---------- Nuit du 01/12 : périmètres, corrections, « Suite à venir » ----------
+  Object.assign(mal, {
+    1:  J(1, 'Kage Saga', 'TV', 12, 2016, [rel('Sequel', 2)]),
+    2:  J(2, 'Kage Saga 2nd Season', 'TV', 12, 2018, [rel('Prequel', 1), rel('Sequel', 3)]),
+    3:  J(3, 'Kage Saga 3rd Season', 'TV', null, 2027, [rel('Prequel', 2)], { status: 'Not yet aired' }),
+    11: J(11, 'Mono Show', 'TV', 24, 2015, []),
+    21: J(21, 'Sword Art Online: Alicization', 'TV', 24, 2018, [rel('Prequel', 21881), rel('Sequel', 22)]),
+    22: J(22, 'Sword Art Online: Alicization - War of Underworld', 'TV', 12, 2019, [rel('Prequel', 21), rel('Sequel', 23)]),
+    23: J(23, 'Sword Art Online: Alicization - War of Underworld Part 2', 'TV', 11, 2020, [rel('Prequel', 22)]),
+    31: J(31, 'Fate/stay night: Unlimited Blade Works', 'TV', 12, 2014, [rel('Prequel', 11741), rel('Sequel', 32)]),
+    32: J(32, 'Fate/stay night: Unlimited Blade Works 2nd Season', 'TV', 13, 2015, [rel('Prequel', 31)])
+  });
+  AnimeAPI.clearCache();
+  mal[21881].relations = [rel('Prequel', 11757), rel('Sequel', 42916, 21)];
+  mal[11741].relations = [rel('Prequel', 10087), rel('Sequel', 31)];
+  Object.assign(searchIndex, { 'kage saga': [1, 2, 3], 'mono show': [11], 'naruto shippuden': [1735, 20, 34566] });
+  const mk = list => list.map(a => ({ genres: [], themes: [], studios: ['X'], statutVisionnage: 'Terminé', statutDiffusion: 'Terminé', ...a }));
+
+  // Naruto et Naruto Shippuden en deux fiches : chacune ne compte que sa série.
+  {
+    const c = mk([{ id: 12, titre: 'Naruto', episodes: 220, saisons: 1, film: 0, annee: 2002 },
+                  { id: 14, titre: 'Naruto Shippuden', episodes: 500, saisons: 1, film: 0, annee: 2007 },
+                  { id: 13, titre: 'Boruto', episodes: 293, saisons: 1, film: 0, annee: 2017 }]);
+    const ix = Verification.makeOwnerIndex(c);
+    const [n, sh] = await Promise.all(c.slice(0, 2).map(a => Verification.verifyAnime(AnimeAPI, a, { isOther: ix(a), isMine: ix.mineFor(a) })));
+    test('Naruto / Shippuden en fiches séparées : 220 et 500 ép., aucun écart', () => {
+      assert.strictEqual(n.details.episodes, 220, JSON.stringify(n.details)); assert.strictEqual(n.statut, 'a_confirmer', JSON.stringify(n.details.ecarts));
+      assert.strictEqual(sh.details.episodes, 500, JSON.stringify(sh.details)); assert.strictEqual(sh.statut, 'a_confirmer', JSON.stringify(sh.details.ecarts));
+      assert.deepStrictEqual(Object.keys(n.change), []);
+    });
+  }
+  // Naruto seul (220 ép.) sans fiche Shippuden : ambigu → À vérifier, rien d'écrasé, explication.
+  {
+    const c = mk([{ id: 12, titre: 'Naruto', episodes: 220, saisons: 1, film: 0, annee: 2002 }]);
+    const ix = Verification.makeOwnerIndex(c);
+    const n = await Verification.verifyAnime(AnimeAPI, c[0], { isOther: ix(c[0]), isMine: ix.mineFor(c[0]) });
+    test('Naruto 220 ép. sans fiche Shippuden : À vérifier « = Naruto seul ? », rien corrigé', () => {
+      assert.strictEqual(n.statut, 'a_verifier', JSON.stringify(n.details.ecarts));
+      assert.ok(n.details.ecarts.some(x => /220 en base = « Naruto » seul \?/.test(x)), JSON.stringify(n.details.ecarts));
+      assert.strictEqual(n.change.episodes, undefined); assert.strictEqual(n.change.saisons, undefined);
+    });
+  }
+  // SAO : SAO + SAO II + Alicization (+ War of Underworld + WoU Part 2) = 3 saisons, 96 ép.
+  {
+    const c = mk([{ id: 3, titre: 'Sword Art Online', episodes: 96, saisons: 4, film: 1, annee: 2012 },
+                  { id: 4, titre: 'Sword Art Online: Progressive', episodes: 2, saisons: 1, film: 0, annee: 2021 }]);
+    const ix = Verification.makeOwnerIndex(c);
+    const r = await Verification.verifyAnime(AnimeAPI, c[0], { isOther: ix(c[0]), isMine: ix.mineFor(c[0]) });
+    test('SAO + Alicization + War of Underworld (Part 2) : 3 saisons, 96 ép., saisons corrigées 4 → 3', () => {
+      assert.strictEqual(r.details.episodes, 96, JSON.stringify(r.details)); assert.strictEqual(r.details.saisons, 3);
+      assert.ok(AnimeAPI.isContinuation({ title: 'Sword Art Online: Alicization' }, { title: 'Sword Art Online: Alicization - War of Underworld' }));
+      assert.ok(!AnimeAPI.isContinuation({ title: 'Kimetsu no Yaiba' }, { title: 'Kimetsu no Yaiba: Yuukaku-hen' }));
+      assert.strictEqual(r.change.saisons, 3); assert.strictEqual(r.change.episodes, undefined);
+      assert.strictEqual(r.statut, 'a_confirmer', JSON.stringify(r.details.ecarts));
+    });
+  }
+  // Fate : Fate/Zero et UBW ne s'additionnent jamais (le titre change), même sans fiche UBW.
+  {
+    const c = mk([{ id: 23, titre: 'Fate/Zero', episodes: 25, saisons: 2, film: 0, annee: 2011 }]);
+    const ix = Verification.makeOwnerIndex(c);
+    const r = await Verification.verifyAnime(AnimeAPI, c[0], { isOther: ix(c[0]), isMine: ix.mineFor(c[0]) });
+    test('Fate/Zero seul : UBW (autre titre) non compté', () => {
+      assert.strictEqual(r.details.episodes, 25, JSON.stringify(r.details)); assert.strictEqual(r.statut, 'a_confirmer', JSON.stringify(r.details.ecarts));
+      assert.ok(r.details.hors_franchise.some(t => t.includes('Unlimited Blade Works')));
+    });
+    test('Même série / autre série d\'après le titre principal', () => {
+      const t = (a, b) => AnimeAPI.sameSeries({ title: a }, { title: b });
+      assert.ok(t('Naruto', 'Naruto: Shippuuden')); assert.ok(t('Re:Zero kara Hajimeru Isekai Seikatsu', 'Re:Zero kara Hajimeru Isekai Seikatsu 2nd Season'));
+      assert.ok(t('Shingeki no Kyojin', 'Shingeki no Kyojin Season 3 Part 2')); assert.ok(t('Sword Art Online', 'Sword Art Online II'));
+      assert.ok(t('Haikyuu!!', 'Haikyuu!! Second Season')); assert.ok(t('Bleach', 'Bleach: Sennen Kessen-hen'));
+      assert.ok(!t('Fate/Zero', 'Fate/stay night: Unlimited Blade Works')); assert.ok(!t('Dragon Ball', 'Dragon Ball Z'));
+      assert.ok(!t('Naruto', 'Boruto: Naruto Next Generations')); assert.ok(!t('Bakemonogatari', 'Nisemonogatari'));
+    });
+  }
+  // Corrections sûres : petit écart corrigé ; gros écart non corrigé sans jaquette identique.
+  {
+    const [small, big] = await Promise.all(mk([{ id: 60, titre: 'Mono Show', episodes: 23, saisons: 1, film: 0, annee: 2015 },
+                                              { id: 61, titre: 'Mono Show', episodes: 12, saisons: 1, film: 0, annee: 2015 }]).map(a => Verification.verifyAnime(AnimeAPI, a)));
+    test('Petit écart d\'épisodes (23 → 24) corrigé, fiche « À confirmer »', () => {
+      assert.strictEqual(small.change.episodes, 24); assert.strictEqual(small.statut, 'a_confirmer', JSON.stringify(small.details.ecarts));
+      assert.ok(small.details.modifs.some(x => x.startsWith('Épisodes')));
+    });
+    test('Gros écart (12 vs 24) sans jaquette identique : pas corrigé, « Problème »', () => {
+      assert.strictEqual(big.change.episodes, undefined); assert.strictEqual(big.statut, 'probleme');
+    });
+  }
+  {
+    const a = { id: 70, titre: 'Mono Show', episodes: 23, saisons: 1, film: 0, annee: 2015, genres: [], themes: [], studios: ['X'], statutVisionnage: 'Terminé', statutDiffusion: 'Terminé' };
+    const r1 = Verification.protectManual(await Verification.verifyAnime(AnimeAPI, a), a, { ...a, episodes: 22 });
+    const r2 = Verification.protectManual(await Verification.verifyAnime(AnimeAPI, a), a, { ...a });
+    test('Champ corrigé à la main (22 → 23 depuis l\'import) : pas écrasé, « À vérifier » avec explication', () => {
+      assert.strictEqual(r1.change.episodes, undefined); assert.strictEqual(r1.statut, 'a_verifier');
+      assert.ok(r1.details.ecarts.some(x => /corrigé à la main/.test(x)), JSON.stringify(r1.details.ecarts));
+      assert.ok(!r1.details.modifs.some(x => x.startsWith('Épisodes')));
+      assert.strictEqual(r2.change.episodes, 24, 'valeur d\'origine → correction permise');
+    });
+  }
+  test('Fiche validée : pas rouverte pour une simple différence de suites sorties, rouverte pour une nouvelle saison', () => {
+    assert.ok(!Verification.sourceChanged('3|48|0|A', '3|48|0|A'));
+    assert.ok(Verification.sourceChanged('3|48|0|', '4|60|0|'));
+    assert.ok(Verification.sourceChanged('3|48|0|', '3|48|0|Z Season 3'));
   });
 
   console.log(`\n${ok} test(s) réussi(s)${process.exitCode ? ', des échecs' : ''}.`);

@@ -43,7 +43,13 @@ for(const r of results){
     || !same(p.suite_annoncee, r.suite_annoncee) || Object.keys(r.change || {}).length
     || (r.details.notes || []).length || (r.details.hors_franchise || []).length || (p.verif_details?.hors_franchise || []).length;
   if(!changed) continue;
-  rows.push({ id: r.id, s: r.statut, d, m: r.mal_id, sa: r.suite_annoncee, c: r.change || {} });
+  // Fiche validée par toi : seul le statut de diffusion suit la source.
+  const c = r.statut === 'valide' ? (r.change?.statut_diffusion ? { statut_diffusion: r.change.statut_diffusion } : {}) : (r.change || {});
+  // Valeurs lues au moment de la vérification : une correction n'est
+  // écrite que si la fiche a toujours cette valeur (pas d'écrasement).
+  const o = {};
+  for(const [col, x] of Object.entries(r.corrections || {})) if(col in c) o[col] = x.avant;
+  rows.push({ id: r.id, s: r.statut, d, m: r.mal_id, sa: r.suite_annoncee, c, o });
 }
 
 const q = s => "'" + String(s).replace(/'/g, "''") + "'";
@@ -55,7 +61,12 @@ for(let i = 0; i < rows.length; i += chunk){
   verif_statut = x.s, verif_details = x.d, verif_at = now(), mal_id = coalesce(x.m, a.mal_id), suite_annoncee = x.sa,
   genres = coalesce((select array_agg(v) from jsonb_array_elements_text(x.c->'genres') v), a.genres),
   themes = coalesce((select array_agg(v) from jsonb_array_elements_text(x.c->'themes') v), a.themes),
-  statut_diffusion = coalesce(x.c->>'statut_diffusion', a.statut_diffusion)
-from jsonb_to_recordset(${q(JSON.stringify(rows.slice(i, i + chunk)))}::jsonb) as x(id bigint, s text, d jsonb, m int, sa boolean, c jsonb)
+  statut_diffusion = coalesce(x.c->>'statut_diffusion', a.statut_diffusion),
+  episodes = case when x.c ? 'episodes' and a.episodes is not distinct from (x.o->>'episodes')::int then (x.c->>'episodes')::int else a.episodes end,
+  saisons  = case when x.c ? 'saisons'  and a.saisons  is not distinct from (x.o->>'saisons')::int  then (x.c->>'saisons')::int  else a.saisons end,
+  film     = case when x.c ? 'film'     and a.film     is not distinct from (x.o->>'film')::int     then (x.c->>'film')::int     else a.film end,
+  annee    = case when x.c ? 'annee'    and a.annee    is not distinct from (x.o->>'annee')::int    then (x.c->>'annee')::int    else a.annee end,
+  studios  = case when x.c ? 'studios' and cardinality(a.studios) = 0 then (select array_agg(v) from jsonb_array_elements_text(x.c->'studios') v) else a.studios end
+from jsonb_to_recordset(${q(JSON.stringify(rows.slice(i, i + chunk)))}::jsonb) as x(id bigint, s text, d jsonb, m int, sa boolean, c jsonb, o jsonb)
 where a.id = x.id and a.statut_visionnage <> 'Arrêté';`);
 }
