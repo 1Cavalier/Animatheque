@@ -228,8 +228,10 @@ function verifBlockHtml(a){
     head = isWorkGroup(g) ? `<span class="verif-badge verif-${g}">${GROUPS[g].icon}</span><b>${e(GROUPS[g].label)}</b>` : '<b>Non vérifié</b>';
     items = [...(d?.ecarts || []).map(x => `<li>${e(x)}</li>`),
       ...(d?.notes || []).map(x => `<li class="verif-note">${e(x)}</li>`),
+      ...(d?.hors_franchise || []).map(x => `<li class="verif-modif">Non compté : ${e(x)}</li>`),
       ...(d?.modifs || []).map(x => `<li class="verif-modif">${e(x)}</li>`)];
-    if(isWorkGroup(g)) action = `<button type="button" class="btn btn-sm verif-validate verif-validate--${g}">${g === 'a_confirmer' ? '✓ Valider' : 'Pris en compte / Clore'}</button>`;
+    if(isWorkGroup(g)) action = `<button type="button" class="link-btn qe-full" title="Ouvrir le formulaire pour corriger, puis « Enregistrer et valider »">Corriger…</button>`
+      + `<button type="button" class="btn btn-sm verif-validate verif-validate--${g}">${g === 'a_confirmer' ? '✓ Valider' : 'Pris en compte / Clore'}</button>`;
   }
   return `
     <div class="verif-block admin-only verif-${g}">
@@ -551,6 +553,7 @@ function applyFilters(){
     : `anime affiché${list.length > 1 ? 's' : ''} sur ${animes.length}`;
 
   updateSelectBar(list);
+  syncVerifBar();
 
   const nAdv = countAdvancedFilters();
   $('filters-count').textContent = nAdv;
@@ -781,11 +784,25 @@ function refreshAll(){
 // Compteur par groupe (mode admin) : « 12 problèmes · 48 à vérifier · 210 à confirmer ».
 // Un clic sur un groupe applique le filtre correspondant.
 function updateVerifCounts(){
-  const n = {};
-  animes.forEach(a => { const g = Verification.group(a); n[g] = (n[g] || 0) + 1; });
-  const parts = [...Verification.WORK_GROUPS, 'valide'].map(g =>
-    `<button type="button" class="vc vc-${g}" data-group="${g}"><b>${n[g] || 0}</b> ${e((n[g] || 0) > 1 ? GROUPS[g].pluriel : GROUPS[g].label.toLowerCase())}</button>`);
-  $('verif-counts').innerHTML = parts.join('<span class="vc-sep">·</span>');
+  const n = { tous: animes.length };
+  animes.forEach(a => {
+    const g = Verification.group(a);
+    n[g] = (n[g] || 0) + 1;
+    if(isWorkGroup(g)) n.travail = (n.travail || 0) + 1;
+  });
+  document.querySelectorAll('#verif-seg .seg').forEach(seg => {
+    let c = seg.querySelector('.seg-count');
+    if(!c){ c = document.createElement('span'); c.className = 'seg-count'; seg.appendChild(c); }
+    c.textContent = n[seg.dataset.value] || 0;
+  });
+  $('suite-count').textContent = animes.filter(a => a.suiteAnnoncee && !Verification.isExcluded(a)).length;
+}
+
+// La barre « Vérification » et le menu des filtres avancés restent synchronisés.
+function syncVerifBar(){
+  const v = $('filter-verif').value;
+  document.querySelectorAll('#verif-seg .seg').forEach(s => s.classList.toggle('active', s.dataset.value === v));
+  $('suite-toggle').setAttribute('aria-pressed', String($('filter-statut').value === 'suite'));
 }
 
 function updateCounts(){
@@ -1353,10 +1370,14 @@ $('filters-btn').addEventListener('click', () => {
 });
 
 $('reset-btn').addEventListener('click', resetAdvanced);
-$('verif-counts').addEventListener('click', (ev) => {
-  const b = ev.target.closest('[data-group]');
+$('verif-seg').addEventListener('click', (ev) => {
+  const b = ev.target.closest('.seg');
   if(!b) return;
-  $('filter-verif').value = $('filter-verif').value === b.dataset.group ? 'tous' : b.dataset.group;
+  $('filter-verif').value = b.dataset.value;
+  applyFilters();
+});
+$('suite-toggle').addEventListener('click', () => {
+  $('filter-statut').value = $('filter-statut').value === 'suite' ? 'tous' : 'suite';
   applyFilters();
 });
 $('select-all-btn').addEventListener('click', selectAllVisible);

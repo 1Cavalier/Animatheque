@@ -890,16 +890,20 @@ body.is-admin .watch-status:hover{ background:rgba(10,11,15,.85); }
 .verif-validate:hover{ filter:brightness(1.1); }
 .tag.st-suite-a-venir{ background:color-mix(in srgb, var(--accent) 16%, transparent); color:var(--accent); }
 
-/* Compteur par groupe (mode admin) */
-.verif-counts{ display:inline-flex; flex-wrap:wrap; align-items:center; gap:2px 4px; margin-left:12px; }
-.verif-counts .vc{ background:none; border:0; padding:2px 4px; border-radius:6px; font:inherit; color:var(--muted); cursor:pointer; }
-.verif-counts .vc:hover{ background:var(--surface-2); color:var(--text); }
-.verif-counts .vc b{ font-weight:700; }
-.verif-counts .vc-probleme b{ color:var(--danger); }
-.verif-counts .vc-a_verifier b{ color:var(--warn); }
-.verif-counts .vc-a_confirmer b{ color:var(--info); }
-.verif-counts .vc-valide b{ color:var(--ok); }
-.verif-counts .vc-sep{ color:var(--muted); opacity:.6; }
+/* Barre « Vérification » (mode admin) */
+.verif-bar{ flex-basis:100%; }
+.verif-bar .segmented{ flex-wrap:wrap; }
+.verif-bar .seg i{ font-style:normal; font-weight:800; display:inline-grid; place-items:center; width:16px; height:16px; border-radius:999px; font-size:10.5px; color:#fff; }
+.verif-bar .seg-probleme i{ background:var(--danger); }
+.verif-bar .seg-a_verifier i{ background:var(--warn); color:#2b1d00; }
+.verif-bar .seg-a_confirmer i{ background:var(--info); color:#04223b; }
+.verif-bar .seg-valide{ color:var(--ok); }
+.form-verif-ecarts{ margin:4px 0 10px; padding:8px 10px; border-radius:10px; font-size:12px; line-height:1.45;
+  background:var(--surface-2); border:1px solid color-mix(in srgb, var(--warn) 45%, transparent); }
+.form-verif-ecarts ul{ margin:4px 0 0; padding-left:16px; }
+.form-verif-ecarts .fve-note{ color:var(--info); }
+.form-verif-ecarts .fve-autre{ color:var(--muted); }
+.verif-actions{ gap:12px; align-items:center; }
 
 /* Validation en lot */
 .sel-btn{

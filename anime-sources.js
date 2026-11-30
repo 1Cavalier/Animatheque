@@ -226,20 +226,31 @@ const AnimeAPI = (() => {
     return fullCache.get(key);
   }
 
-  // isOther(fiche) → true si la fiche correspond à un AUTRE anime déjà
-  // présent dans la collection (ex. Boruto à la suite de Naruto) : on
-  // s'arrête alors à cette frontière.
-  async function franchise(entry, { isOther = null } = {}){
+  // isOther(fiche) → raison (texte) si la fiche appartient à un AUTRE anime
+  // de la collection (ex. Boruto à la suite de Naruto, SAO Progressive à
+  // côté de SAO) : on s'arrête alors à cette frontière.
+  // minYear : les préquelles sorties avant cette année ne font pas partie
+  // de la fiche (ex. Fate/stay night 2006 n'est pas dans Fate/Zero 2011).
+  async function franchise(entry, { isOther = null, minYear = null } = {}){
     const source = entry.source;
     const startId = source === 'anilist' ? entry.alId : entry.malId;
     const seen = new Map();
     const stopped = [];
+    const stoppedIds = new Set();
     const queue = [startId];
     while(queue.length && seen.size < MAX_ENTRIES){
       const id = queue.shift();
-      if(seen.has(id) || stopped.some(e => (e.alId ?? e.malId) === id)) continue;
+      if(seen.has(id) || stoppedIds.has(id)) continue;
       const full = await getFullCached(source, id);
-      if(id !== startId && isOther && isOther(full)){ stopped.push(full); continue; }
+      if(id !== startId){
+        const other = isOther && isOther(full);
+        const before = minYear && full.year && full.year < minYear;
+        if(other || before){
+          stoppedIds.add(id);
+          stopped.push({ ...full, reason: other ? (typeof other === 'string' ? other : 'autre fiche de la collection') : `sorti avant ta fiche (${full.year})` });
+          continue;
+        }
+      }
       seen.set(id, full);
       for(const l of full.links){
         if((l.relation === 'Sequel' || l.relation === 'Prequel') && !seen.has(l.id)) queue.push(l.id);
@@ -368,7 +379,9 @@ const AnimeAPI = (() => {
     }
     if(anime.annee && f.year && Math.abs(anime.annee - f.year) > 1) probleme.push(`Année : ${anime.annee} en base, ${f.year} d'après la source.`);
     const films = anime.film || 0;
-    if(f.films > films) check.push(`Films : ${films} en base, ${f.films} trouvé(s) dans la suite de la série.`);
+    const filmsCommeEpisodes = f.seasons.length === 0 && (anime.episodes || 0) + films >= f.films;
+    if(f.films > films && !filmsCommeEpisodes) check.push(`Films : ${films} en base, ${f.films} trouvé(s) dans la suite de la série.`);
+    else if(f.films > films) notes.push(`${f.films} film${f.films > 1 ? 's' : ''} compté${f.films > 1 ? 's' : ''} comme épisode${f.films > 1 ? 's' : ''} dans ta fiche.`);
     if(f.truncated) check.push('Franchise très longue : seules les 25 premières fiches ont été lues.');
     // Pas sûr que ce soit le bon anime : on ne conclut pas à un problème.
     const statut = probleme.length && !uncertain ? 'probleme' : (probleme.length || check.length) ? 'a_verifier' : 'a_confirmer';
@@ -385,7 +398,7 @@ const AnimeAPI = (() => {
       statut_diffusion: f.statutDiffusion, suite_annoncee: f.suiteAnnoncee,
       fiches: [...f.seasons, ...f.movies].map(brief),
       a_venir: f.upcoming.map(e => e.title),
-      hors_franchise: (f.excluded || []).map(e => e.title),
+      hors_franchise: (f.excluded || []).map(e => e.reason ? `${e.title} — ${e.reason}` : e.title),
       ...extra
     };
   }

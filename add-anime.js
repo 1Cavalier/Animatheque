@@ -416,7 +416,25 @@ function updateVerifControls(){
   const v = $('form-verif').value;
   $('form-verif').disabled = arrete;
   show($('form-close-alert'), !arrete && Verification.WORK_GROUPS.includes(v));
-  $('form-close-alert').textContent = v === 'a_confirmer' ? '✓ Valider' : 'Pris en compte / Clore';
+  // Écarts relevés par la vérification, visibles pendant la correction.
+  const d = pendingMeta.verifDetails;
+  const box = $('form-verif-ecarts');
+  const lines = arrete || !d ? [] : [
+    ...(d.ecarts || []).map(x => ['ecart', x]),
+    ...(d.notes || []).map(x => ['note', x]),
+    ...(d.hors_franchise || []).map(x => ['autre', 'Non compté : ' + x])
+  ];
+  if(lines.length && v !== 'valide'){
+    const head = document.createElement('strong');
+    head.textContent = `Vérification${d.source ? ` (${d.source}${d.titre_source ? ` : « ${d.titre_source} »` : ''})` : ''}`;
+    const ul = document.createElement('ul');
+    for(const [kind, text] of lines){ const li = document.createElement('li'); li.className = 'fve-' + kind; li.textContent = text; ul.append(li); }
+    box.replaceChildren(head, ul);
+    show(box, true);
+  } else {
+    box.replaceChildren();
+    show(box, false);
+  }
   const note = $('form-verif-note');
   const c = pendingMeta.verifCloture;
   const text = arrete ? 'Arrêté : fiche hors vérification (aucune pastille, aucune alerte).'
@@ -650,7 +668,8 @@ $('form-titre').addEventListener('input', () => { duplicateAcknowledged = false;
 $('form-cover-url').addEventListener('input', debounce(updateMalPreview, 300));
 $('form-verif').addEventListener('change', updateVerifControls);
 $('form-visionnage').addEventListener('change', updateVerifControls);
-$('form-close-alert').addEventListener('click', () => { $('form-verif').value = 'valide'; updateVerifControls(); });
+// « Enregistrer et valider » : enregistre les corrections ET passe la fiche en « Validé ».
+$('form-close-alert').addEventListener('click', () => { $('form-verif').value = 'valide'; updateVerifControls(); confirmAddAnime(); });
 
 $('add-watchlist-btn').addEventListener('click', openWatchlistModal);
 $('watchlist-search-btn').addEventListener('click', searchMALForWatchlist);

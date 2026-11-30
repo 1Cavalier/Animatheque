@@ -88,10 +88,8 @@ async function main(){
   if(apply && !process.env.SUPABASE_SERVICE_KEY) throw new Error('APPLY=1 demande le secret SUPABASE_SERVICE_KEY');
 
   let animes = await loadAnimes();
-  // Titres de toutes les fiches : sert à ne pas « avaler » un autre anime
-  // de la collection qui serait la suite officielle (Naruto → Boruto…).
-  const owner = new Map();
-  for(const a of animes) for(const t of [a.titre, a.titreOriginal].filter(Boolean)) owner.set(Verification.titleKey(t), a.id);
+  // Frontières entre tes fiches (Naruto / Boruto, SAO / SAO Progressive…).
+  const isOtherFor = Verification.makeOwnerIndex(animes);
 
   if(process.env.ONLY_IDS){
     const ids = new Set(process.env.ONLY_IDS.split(',').map(Number));
@@ -104,11 +102,7 @@ async function main(){
   for(const [i, a] of animes.entries()){
     const label = `[${i + 1}/${animes.length}] #${a.id} ${a.titre}`;
     try{
-      const isOther = e => [e.title, ...(e.altTitles || [])].some(t => {
-        const id = owner.get(Verification.titleKey(t));
-        return id !== undefined && id !== a.id;
-      });
-      const r = await Verification.verifyAnime(AnimeAPI, a, { isOther });
+      const r = await Verification.verifyAnime(AnimeAPI, a, { isOther: isOtherFor(a), isMine: isOtherFor.mineFor(a) });
       if(r.exclu){
         out.push(r);
         console.log(`${label} → ignoré (Arrêté)`);

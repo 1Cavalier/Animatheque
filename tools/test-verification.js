@@ -135,5 +135,66 @@ test('Fiche « Arrêté » : exclue (aucune pastille, aucune recherche)', async 
     assert.strictEqual(r3.details.saisons, 2); assert.strictEqual(r3.details.nb_fiches, 3); assert.strictEqual(r3.details.episodes, 48);
     assert.ok(r3.details.fiches.find(x => x.titre.endsWith('Part 2')).partie);
   });
+  // ---------- Fiches séparées dans la collection ----------
+  const rel = (relation, ...ids) => ({ relation, entry: ids.map(mal_id => ({ type: 'anime', mal_id })) });
+  const J = (mal_id, title, type, episodes, year, relations, extra = {}) =>
+    ({ mal_id, title, title_english: extra.en || null, titles: (extra.alt || []).map(t => ({ title: t })), type, episodes, status: extra.status || 'Finished Airing', aired: { prop: { from: { year } } }, relations, images: { jpg: {} } });
+  const mal = {
+    20:    J(20, 'Naruto', 'TV', 220, 2002, [rel('Sequel', 1735)]),
+    1735:  J(1735, 'Naruto: Shippuuden', 'TV', 500, 2007, [rel('Prequel', 20), rel('Sequel', 34566)], { en: 'Naruto Shippuden' }),
+    34566: J(34566, 'Boruto: Naruto Next Generations', 'TV', 293, 2017, [rel('Prequel', 1735), rel('Sequel', 99001)]),
+    99001: J(99001, 'Boruto: Two Blue Vortex', 'TV', null, 2027, [rel('Prequel', 34566)], { status: 'Not yet aired' }),
+    11757: J(11757, 'Sword Art Online', 'TV', 25, 2012, [rel('Sequel', 21881)]),
+    21881: J(21881, 'Sword Art Online II', 'TV', 24, 2014, [rel('Prequel', 11757), rel('Sequel', 42916)]),
+    42916: J(42916, 'Sword Art Online the Movie: Progressive - Aria of a Starless Night', 'Movie', 1, 2021, [rel('Prequel', 21881), rel('Sequel', 42917)], { alt: ['Sword Art Online Progressive Movie: Hoshi Naki Yoru no Aria'] }),
+    42917: J(42917, 'Sword Art Online the Movie: Progressive - Scherzo of Deep Night', 'Movie', 1, 2022, [rel('Prequel', 42916)], { alt: ['Sword Art Online Progressive Movie: Kuraki Yuuyami no Scherzo'] }),
+    356:   J(356, 'Fate/stay night', 'TV', 24, 2006, [rel('Sequel', 10087)]),
+    10087: J(10087, 'Fate/Zero', 'TV', 13, 2011, [rel('Prequel', 356), rel('Sequel', 11741)]),
+    11741: J(11741, 'Fate/Zero 2nd Season', 'TV', 12, 2012, [rel('Prequel', 10087)])
+  };
+  const searchIndex = { naruto: [20, 1735, 34566], boruto: [34566, 99001, 1735], 'sword art online': [11757, 21881, 42916], 'sword art online: progressive': [42916, 42917, 11757], 'fate/zero': [10087, 11741, 356] };
+  ctx.fetch = async url => {
+    const u = String(url);
+    const m = u.match(/\/anime\/(\d+)\/full/);
+    const q = u.match(/\/anime\?q=([^&]+)/);
+    const body = m ? { data: mal[m[1]] } : { data: (searchIndex[decodeURIComponent(q[1]).toLowerCase()] || []).map(i => mal[i]) };
+    return { ok: true, status: 200, json: async () => body, headers: { get: () => null } };
+  };
+  const col = [
+    { id: 3, titre: 'Sword Art Online', episodes: 49, saisons: 2, film: 0, annee: 2012 },
+    { id: 4, titre: 'Sword Art Online: Progressive', episodes: 2, saisons: 1, film: 0, annee: 2021 },
+    { id: 12, titre: 'Naruto', episodes: 720, saisons: 2, film: 0, annee: 2002 },
+    { id: 13, titre: 'Boruto', episodes: 293, saisons: 1, film: 0, annee: 2017 },
+    { id: 23, titre: 'Fate/Zero', episodes: 25, saisons: 2, film: 0, annee: 2011 }
+  ].map(a => ({ genres: [], themes: [], statutVisionnage: 'Terminé', statutDiffusion: 'Terminé', ...a }));
+  const idx = Verification.makeOwnerIndex(col);
+  const run = a => Verification.verifyAnime(AnimeAPI, a, { isOther: idx(a), isMine: idx.mineFor(a) });
+  const [sao, prog, naruto, boruto, fate] = await Promise.all(col.map(run));
+  test('Naruto (Naruto + Shippuden = 720 ép.) s\'arrête avant Boruto, fiche séparée', () => {
+    assert.strictEqual(naruto.details.episodes, 720, JSON.stringify(naruto.details));
+    assert.strictEqual(naruto.statut, 'a_confirmer', JSON.stringify(naruto.details.ecarts));
+    assert.strictEqual(naruto.suite_annoncee, false, 'la suite de Boruto ne compte pas pour Naruto');
+    assert.ok(naruto.details.hors_franchise.some(t => t.includes('« Boruto » (#13)')));
+  });
+  test('Boruto : bonne fiche trouvée (pas Shippuden), suite annoncée détectée', () => {
+    assert.strictEqual(boruto.details.titre_source, 'Boruto: Naruto Next Generations');
+    assert.strictEqual(boruto.details.episodes, 293);
+    assert.strictEqual(boruto.suite_annoncee, true);
+    assert.strictEqual(boruto.statut, 'a_confirmer', JSON.stringify(boruto.details.ecarts));
+  });
+  test('SAO ne compte pas les films Progressive (fiche séparée)', () => {
+    assert.strictEqual(sao.details.films, 0, JSON.stringify(sao.details));
+    assert.strictEqual(sao.statut, 'a_confirmer', JSON.stringify(sao.details.ecarts));
+  });
+  test('SAO Progressive : 2 films comptés comme 2 épisodes → pas d\'écart', () => {
+    assert.strictEqual(prog.details.films, 2, JSON.stringify(prog.details));
+    assert.strictEqual(prog.statut, 'a_confirmer', JSON.stringify(prog.details.ecarts));
+  });
+  test('Fate/Zero (2011) n\'inclut pas Fate/stay night (2006)', () => {
+    assert.strictEqual(fate.details.episodes, 25, JSON.stringify(fate.details));
+    assert.strictEqual(fate.details.saisons, 2);
+    assert.strictEqual(fate.statut, 'a_confirmer', JSON.stringify(fate.details.ecarts));
+  });
+
   console.log(`\n${ok} test(s) réussi(s)${process.exitCode ? ', des échecs' : ''}.`);
 })();
