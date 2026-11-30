@@ -30,6 +30,7 @@ jobs:
           SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
           ONLY_IDS: ${{ inputs.only_ids }}
           LIMIT: ${{ inputs.limit }}
+          PRINT_RESULTS: '1'
         run: node tools/verify-collection.js
       - name: Rapport
         if: always()

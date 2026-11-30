@@ -147,6 +147,8 @@ async function main(){
     if((i + 1) % 25 === 0) fs.writeFileSync('results.json', JSON.stringify(out, null, 1));
   }
   fs.writeFileSync('results.json', JSON.stringify(out, null, 1));
+  // Copie lisible depuis le journal de l'Action (une ligne par fiche).
+  if(process.env.PRINT_RESULTS) for(const r of out) console.log('@@R ' + JSON.stringify(r));
   const count = k => out.filter(r => r.statut === k).length;
   console.log(`\nTerminé en ${Math.round((Date.now() - started) / 60000)} min : ` +
     `${count('valide')} valides, ${count('a_verifier')} à vérifier, ${count('incoherent')} incohérents, ` +
