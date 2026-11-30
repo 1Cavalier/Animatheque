@@ -367,12 +367,17 @@ main{ max-width:var(--maxw); margin:0 auto; padding:0 var(--gutter) 80px; }
 }
 .card:not(.is-flipped) .back{ pointer-events:none; }
 .card.is-flipped .front{ pointer-events:none; }
+/* Certains navigateurs ignorent backface-visibility quand la face contient
+   des effets de flou (badges) : on masque donc explicitement la face cachée,
+   pile au milieu de la rotation (0,27 s sur 0,55 s). */
+.card.is-flipped .front,
+.card:not(.is-flipped) .back{ visibility:hidden; }
 
 /* --- Recto --- */
 .front{
   background:var(--cover-fallback);
   box-shadow:var(--shadow);
-  transition:transform .25s var(--ease), box-shadow .25s;
+  transition:transform .25s var(--ease), box-shadow .25s, visibility 0s linear .27s;
 }
 .card:not(.is-flipped):hover .front{ transform:translateY(-3px); box-shadow:var(--shadow-lg); }
 .cover-img{
@@ -439,6 +444,7 @@ body:not(.is-admin) .heart-btn:not(.active){ visibility:hidden; }
 /* --- Verso --- */
 .back{
   transform:rotateY(180deg);
+  transition:visibility 0s linear .27s;
   background:var(--surface);
   border:1px solid var(--border-strong);
   box-shadow:var(--shadow-lg);
