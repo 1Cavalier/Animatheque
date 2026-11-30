@@ -4,6 +4,7 @@
    Transforme un rapport de vérification en SQL à exécuter dans
    Supabase (SQL Editor), quand l'Action n'a pas écrit en base.
      node tools/results-to-sql.js results.json [ancien-rapport.json] > maj.sql
+   CHUNK=40 : une requête par paquet de 40 fiches (séparées par « -- @@part »)
    Avec un ancien rapport, seules les fiches qui ont changé sont écrites.
    Le statut de diffusion n'est mis à jour que si la fiche a encore la
    valeur lue au moment de la vérification (pas d'écrasement).
@@ -46,11 +47,15 @@ for(const r of results){
 }
 
 const q = s => "'" + String(s).replace(/'/g, "''") + "'";
+const chunk = Number(process.env.CHUNK) || rows.length || 1;
 console.log(`-- ${rows.length} fiche(s) à mettre à jour sur ${results.length}`);
-console.log(`update public.animes a set
+for(let i = 0; i < rows.length; i += chunk){
+  if(i) console.log('-- @@part');
+  console.log(`update public.animes a set
   verif_statut = x.s, verif_details = x.d, verif_at = now(), mal_id = coalesce(x.m, a.mal_id), suite_annoncee = x.sa,
   genres = coalesce((select array_agg(v) from jsonb_array_elements_text(x.c->'genres') v), a.genres),
   themes = coalesce((select array_agg(v) from jsonb_array_elements_text(x.c->'themes') v), a.themes),
   statut_diffusion = coalesce(x.c->>'statut_diffusion', a.statut_diffusion)
-from jsonb_to_recordset(${q(JSON.stringify(rows))}::jsonb) as x(id bigint, s text, d jsonb, m int, sa boolean, c jsonb)
+from jsonb_to_recordset(${q(JSON.stringify(rows.slice(i, i + chunk)))}::jsonb) as x(id bigint, s text, d jsonb, m int, sa boolean, c jsonb)
 where a.id = x.id and a.statut_visionnage <> 'Arrêté';`);
+}
