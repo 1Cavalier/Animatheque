@@ -1,8 +1,8 @@
 'use strict';
 
 /* ============================================================
-   AJOUTER / MODIFIER UN ANIME (recherche MyAnimeList via l'API
-   publique Jikan, ou saisie manuelle)
+   AJOUTER / MODIFIER UN ANIME (recherche MyAnimeList via Jikan,
+   AniList en secours, ou saisie manuelle)
    Doc Jikan : https://docs.api.jikan.moe/
    ============================================================ */
 let pendingAnime = null;
@@ -89,6 +89,9 @@ function openPromoteModal(watchlistId){
     backLabel: '← Annuler',
     data: { titre: w.titre, coverImage: w.coverImage, statutVisionnage: 'Terminé' }
   });
+  // Le titre et la jaquette choisis pour « À voir » sont gardés tels quels.
+  delete autoFilled['form-titre'];
+  if(w.coverImage) delete autoFilled['form-cover-url'];
   $('form-note').focus();
   prefillFromMal(w);
 }
@@ -100,47 +103,23 @@ function closeAddModal(){
   prefillToken++;
 }
 
-/* ---------- MyAnimeList (Jikan) ---------- */
-function mapMalStatus(status){
-  if(status === 'Finished Airing') return 'Terminé';
-  if(status === 'Currently Airing') return 'En Cours';
-  return 'Inconnu';
-}
+/* ---------- MyAnimeList (Jikan, AniList en secours : voir anime-sources.js) ---------- */
+const SOURCE_LABEL = { jikan: 'MyAnimeList', anilist: 'AniList' };
 
-async function fetchMALWithRetry(url, attempt = 1){
-  const res = await fetch(url);
-  if(!res.ok){
-    // 429 = trop de requêtes, 5xx = souci côté Jikan : on retente une fois après une pause
-    if((res.status === 429 || res.status >= 500) && attempt < 2){
-      await new Promise(resolve => setTimeout(resolve, 1500));
-      return fetchMALWithRetry(url, attempt + 1);
-    }
-    throw new Error(`Réponse HTTP ${res.status}`);
-  }
-  return res;
-}
-
-async function searchJikan(q, limit = 8){
-  const url = `https://api.jikan.moe/v4/anime?q=${encodeURIComponent(q)}&limit=${limit}`;
-  const json = await (await fetchMALWithRetry(url)).json();
-  return json.data || [];
-}
-
-function malToAnime(item){
-  const coverUrl = item.images?.jpg?.large_image_url || item.images?.jpg?.image_url || '';
-  const titrePrincipal = item.title_english || item.title || '';
-  // On ne garde le titre original que s'il apporte une info différente.
-  const titreOriginal = (item.title && item.title !== titrePrincipal) ? item.title : null;
+// Fiche du formulaire à partir d'une seule fiche (affichage immédiat).
+function entryToAnime(e){
+  const titreOriginal = (e.titleRomaji && titleKey(e.titleRomaji) !== titleKey(e.title)) ? e.titleRomaji : null;
   return {
-    titre: titrePrincipal,
+    titre: e.title,
     titreOriginal,
-    studios: (item.studios || []).map(s => s.name),
-    episodes: item.episodes || 0,
-    annee: item.aired?.prop?.from?.year || item.year || null,
-    genres: (item.genres || []).map(g => g.name),
-    themes: (item.themes || []).map(t => t.name),
-    statutDiffusion: mapMalStatus(item.status),
-    coverImage: safeUrl(coverUrl)
+    studios: e.studios,
+    episodes: e.episodes || 0,
+    annee: e.year,
+    genres: e.genres,
+    themes: e.themes,
+    statutDiffusion: e.status === 'airing' || e.status === 'upcoming' ? 'En Cours'
+      : e.status === 'finished' ? 'Terminé' : e.status === 'cancelled' ? 'Abandonné' : 'Inconnu',
+    coverImage: safeUrl(e.cover)
   };
 }
 
@@ -157,37 +136,131 @@ function prefillStatus(text, ok = false){
   el.className = 'prefill-status' + (ok ? ' ok' : '');
 }
 
+/*
+  Valeurs écrites automatiquement dans le formulaire. Un champ n'est
+  remplacé par l'analyse de la franchise que s'il est vide ou contient
+  encore la valeur automatique : une saisie à la main n'est jamais écrasée.
+*/
+let autoFilled = {};
+const listValue = v => Array.isArray(v) ? v.join(', ') : (v ?? '');
+
+function autoSet(id, value, { force = false } = {}){
+  const el = $(id);
+  const v = String(listValue(value));
+  if(v === '' && !force) return;
+  const current = el.value.trim();
+  if(current === '' || current === autoFilled[id] || force){
+    el.value = v;
+    autoFilled[id] = v;
+  }
+}
+
+function resetAutoFill(data = {}){
+  autoFilled = {
+    'form-titre': data.titre || '',
+    'form-titre-original': data.titreOriginal || '',
+    'form-cover-url': data.coverImage || '',
+    'form-studios': listValue(data.studios),
+    'form-episodes': String(data.episodes || ''),
+    'form-saisons': String(data.saisons ?? 1),
+    'form-annee': String(data.annee ?? ''),
+    'form-genres': listValue(data.genres),
+    'form-themes': listValue(data.themes),
+    'form-film': String(data.film ?? '')
+  };
+  saisonsHint(null);
+}
+
+function saisonsHint(summary, sourceName){
+  const el = $('saisons-hint');
+  if(!summary || (!summary.needsCheck && !summary.films && !summary.episodesIncomplete && !summary.truncated)){
+    el.replaceChildren();
+    el.classList.add('is-hidden');
+    return;
+  }
+  const head = document.createElement('strong');
+  head.textContent = summary.needsCheck
+    ? `⚠ Saisons à vérifier : ${summary.seasons.length} fiches trouvées sur ${sourceName}`
+    : `Trouvé sur ${sourceName}`;
+  const list = document.createElement('ul');
+  for(const e of [...summary.seasons, ...summary.movies]){
+    const li = document.createElement('li');
+    const eps = e.type === 'Movie' ? 'film' : (e.episodes === null ? '? ép. (en cours)' : `${e.episodes} ép.`);
+    li.textContent = `${e.year || '?'} · ${e.rawType || e.type} · ${eps} — ${e.title}`;
+    list.append(li);
+  }
+  const notes = [];
+  if(summary.needsCheck) notes.push('Une « Part 2 » ou un 2e cour peut compter comme la même saison : corrige le nombre si besoin.');
+  if(summary.episodesIncomplete) notes.push('Une saison est en cours : son nombre d\'épisodes n\'est pas encore connu.');
+  if(summary.truncated) notes.push('Franchise très longue : seules les 25 premières fiches ont été lues.');
+  const p = document.createElement('p');
+  p.textContent = notes.join(' ');
+  el.replaceChildren(head, list, ...(notes.length ? [p] : []));
+  el.classList.remove('is-hidden');
+}
+
+// Suit les suites/préquelles, puis complète le formulaire : genres et
+// thèmes de toutes les saisons, épisodes additionnés, saisons et films comptés.
+async function enrichFromFranchise(entry){
+  const token = prefillToken;
+  const sourceName = SOURCE_LABEL[entry.source];
+  prefillStatus(`Analyse des saisons sur ${sourceName}…`);
+  try{
+    const f = await AnimeAPI.franchise(entry);
+    if(token !== prefillToken) return;
+    const base = f.base;
+    const baseOriginal = base.titleRomaji && titleKey(base.titleRomaji) !== titleKey(base.title) ? base.titleRomaji : '';
+    autoSet('form-titre', base.title);
+    autoSet('form-titre-original', baseOriginal);
+    autoSet('form-cover-url', safeUrl(base.cover));
+    autoSet('form-studios', f.studios);
+    autoSet('form-episodes', f.episodes || '');
+    autoSet('form-saisons', f.saisons);
+    autoSet('form-film', f.films || '');
+    autoSet('form-annee', f.year);
+    autoSet('form-genres', f.genres);
+    autoSet('form-themes', f.themes);
+    $('form-statut').value = f.statutDiffusion;
+    updateMalPreview();
+    saisonsHint(f, sourceName);
+    const n = f.seasons.length;
+    prefillStatus(f.needsCheck
+      ? `✓ Infos récupérées sur ${sourceName} (${n} saisons, ${f.episodes} ép.) — vérifie le nombre de saisons en bas.`
+      : `✓ Infos récupérées sur ${sourceName} — vérifie-les en bas.`, true);
+  } catch(err){
+    if(token === prefillToken) prefillStatus(`Analyse des saisons impossible (${err.message}) : les infos de la fiche choisie sont gardées, vérifie les saisons à la main.`);
+  }
+}
+
 async function prefillFromMal(w){
   const token = ++prefillToken;
   prefillStatus('Recherche des infos sur MyAnimeList…');
   try{
-    const list = await searchJikan(w.titre, 10);
+    const { items: list, source } = await AnimeAPI.search(w.titre, 10);
     if(token !== prefillToken) return;
     const imgKey = malImageKey(w.coverImage);
     const wanted = titleKey(w.titre);
     const match =
-      (imgKey && list.find(i => malImageKey(i.images?.jpg?.large_image_url || i.images?.jpg?.image_url) === imgKey)) ||
-      list.find(i => [i.title_english, i.title].some(t => titleKey(t) === wanted)) ||
+      (imgKey && list.find(i => malImageKey(i.cover) === imgKey)) ||
+      list.find(i => [i.titleEnglish, i.titleRomaji].some(t => titleKey(t) === wanted)) ||
       null;
     if(!match){
-      prefillStatus('Pas de correspondance sûre sur MyAnimeList : complète les infos à la main si besoin.');
+      prefillStatus(`Pas de correspondance sûre sur ${SOURCE_LABEL[source]} : complète les infos à la main si besoin.`);
       return;
     }
-    const m = malToAnime(match);
-    // On ne remplit que les champs encore vides (ne jamais écraser une saisie).
-    const setIfEmpty = (id, value) => { if(!$(id).value.trim() && value !== null && value !== undefined && value !== '') $(id).value = value; };
-    setIfEmpty('form-titre-original', m.titreOriginal && titleKey(m.titreOriginal) !== titleKey($('form-titre').value) ? m.titreOriginal : '');
-    setIfEmpty('form-cover-url', m.coverImage);
-    setIfEmpty('form-studios', m.studios.join(', '));
-    setIfEmpty('form-episodes', m.episodes || '');
-    setIfEmpty('form-annee', m.annee);
-    setIfEmpty('form-genres', m.genres.join(', '));
-    setIfEmpty('form-themes', m.themes.join(', '));
+    const m = entryToAnime(match);
+    autoSet('form-titre-original', m.titreOriginal && titleKey(m.titreOriginal) !== titleKey($('form-titre').value) ? m.titreOriginal : '');
+    autoSet('form-cover-url', m.coverImage);
+    autoSet('form-studios', m.studios);
+    autoSet('form-episodes', m.episodes || '');
+    autoSet('form-annee', m.annee);
+    autoSet('form-genres', m.genres);
+    autoSet('form-themes', m.themes);
     $('form-statut').value = m.statutDiffusion;
     updateMalPreview();
-    prefillStatus('✓ Infos récupérées depuis MyAnimeList — vérifie-les en bas.', true);
+    await enrichFromFranchise(match);
   } catch(err){
-    if(token === prefillToken) prefillStatus(`MyAnimeList ne répond pas (${err.message}) : complète les infos à la main si besoin.`);
+    if(token === prefillToken) prefillStatus(`MyAnimeList et AniList ne répondent pas (${err.message}) : complète les infos à la main si besoin.`);
   }
 }
 
@@ -209,22 +282,21 @@ async function runMalSearch({ inputId, resultsId, onPick, showEpisodes }){
   statusMessage(resultsEl, 'Recherche en cours…');
 
   try{
-    const list = await searchJikan(q);
+    const { items: list, source, fallbackReason } = await AnimeAPI.search(q);
     if(list.length === 0){
-      statusMessage(resultsEl, 'Aucun résultat pour cette recherche.');
+      statusMessage(resultsEl, 'Aucun résultat pour cette recherche. Tu peux saisir la fiche à la main.');
       return;
     }
 
-    resultsEl.replaceChildren(...list.map(item => {
+    const rows = list.map(item => {
       const row = document.createElement('div');
       row.className = 'mal-result';
-      const img = safeUrl(item.images?.jpg?.small_image_url);
-      const title = item.title_english || item.title || 'Titre inconnu';
-      const year = item.aired?.prop?.from?.year || item.year || '?';
-      const eps = (item.episodes === null || item.episodes === undefined) ? '?' : item.episodes;
-      const meta = showEpisodes ? `${year} · ${eps} ép. · ${item.type || ''}` : `${year} · ${item.type || ''}`;
-      const inCol = findInCollection(item.title_english, item.title);
-      const inWatch = !inCol && findInWatchlist(item.title_english, item.title);
+      const img = safeUrl(item.smallCover);
+      const title = item.title || 'Titre inconnu';
+      const eps = item.episodes === null ? '?' : item.episodes;
+      const meta = showEpisodes ? `${item.year || '?'} · ${eps} ép. · ${item.rawType}` : `${item.year || '?'} · ${item.rawType}`;
+      const inCol = findInCollection(item.titleEnglish, item.titleRomaji);
+      const inWatch = !inCol && findInWatchlist(item.titleEnglish, item.titleRomaji);
       const flag = inCol ? 'Déjà dans ta collection' : (inWatch ? 'Déjà dans « À voir »' : '');
       row.innerHTML = `
         ${img ? `<img src="${escapeHtml(img)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : '<span class="mal-result-noimg"></span>'}
@@ -236,11 +308,18 @@ async function runMalSearch({ inputId, resultsId, onPick, showEpisodes }){
       `;
       row.addEventListener('click', () => onPick(item, title));
       return row;
-    }));
+    });
+    if(source === 'anilist'){
+      const note = document.createElement('p');
+      note.className = 'mal-status';
+      note.textContent = `MyAnimeList ne répond pas (${fallbackReason}) : résultats d'AniList à la place.`;
+      rows.unshift(note);
+    }
+    resultsEl.replaceChildren(...rows);
   } catch(err){
     const p = document.createElement('p');
     p.className = 'mal-status error';
-    p.textContent = `Impossible de contacter MyAnimeList (${err.message}). Le service gratuit est parfois surchargé.`;
+    p.textContent = `Impossible de contacter MyAnimeList ni AniList (${err.message}). Réessaie dans quelques minutes, ou saisis la fiche à la main.`;
     const retry = document.createElement('button');
     retry.type = 'button';
     retry.className = 'btn btn-ghost btn-sm mal-retry-btn';
@@ -255,8 +334,9 @@ function searchMAL(){
 }
 
 function selectMALResult(item){
-  pendingAnime = malToAnime(item);
+  pendingAnime = entryToAnime(item);
   showAddForm();
+  enrichFromFranchise(item);
 }
 
 function startManualEntry(){
@@ -301,6 +381,7 @@ function fillForm(p = {}){
   $('form-visionnage').value = p.statutVisionnage || 'Terminé';
   $('form-note').value = p.note ?? '';
   $('form-favori').checked = !!p.favori;
+  resetAutoFill(p);
   updateMalPreview();
 }
 
@@ -457,10 +538,10 @@ function searchMALForWatchlist(){
     resultsId: 'watchlist-mal-results',
     showEpisodes: false,
     onPick: async (item, title) => {
-      const cover = safeUrl(item.images?.jpg?.large_image_url || item.images?.jpg?.image_url);
-      const statut = item.status === 'Finished Airing' ? 'À voir'
-        : (item.status === 'Not yet aired' ? 'À venir' : 'En cours');
-      if(await addToWatchlist(title, cover, statut, [item.title])) closeModal('watchlist-overlay');
+      const cover = safeUrl(item.cover);
+      const statut = item.status === 'upcoming' ? 'À venir'
+        : (item.status === 'airing' ? 'En cours' : 'À voir');
+      if(await addToWatchlist(title, cover, statut, [item.titleRomaji])) closeModal('watchlist-overlay');
     }
   });
 }
