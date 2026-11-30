@@ -130,6 +130,18 @@
           <option value="En Cours">En cours</option>
           <option value="Abandonné">Abandonné</option>
           <option value="Inconnu">Inconnu</option>
+          <option value="suite">Suite annoncée</option>
+        </select>
+      </div>
+
+      <div class="filt-block admin-only">
+        <span class="filt-label">Vérification</span>
+        <select id="filter-verif" class="select">
+          <option value="tous">Toutes les fiches</option>
+          <option value="incoherent">! Incohérent</option>
+          <option value="a_verifier">? À vérifier</option>
+          <option value="valide">✓ Valide</option>
+          <option value="aucun">Non vérifié</option>
         </select>
       </div>
 
@@ -451,6 +463,23 @@
             </div>
           </div>
           <div class="saisons-hint is-hidden" id="saisons-hint" role="status"></div>
+          <div class="form-row two-col">
+            <div class="form-row">
+              <label for="form-verif">Vérification</label>
+              <select class="select" id="form-verif">
+                <option value="">Non vérifié</option>
+                <option value="valide">✓ Valide</option>
+                <option value="a_verifier">? À vérifier</option>
+                <option value="incoherent">! Incohérent</option>
+              </select>
+            </div>
+            <div class="form-row">
+              <span class="label">&nbsp;</span>
+              <div class="checkbox-row">
+                <label><input type="checkbox" id="form-suite"> Suite annoncée (pas encore sortie)</label>
+              </div>
+            </div>
+          </div>
           <div class="form-row two-col">
             <div class="form-row">
               <label for="form-annee">Année</label>

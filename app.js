@@ -107,6 +107,7 @@ function setMode(key, mode, apply = true){
 function resetAdvanced(){
   $('filter-langue').value = 'tous';
   $('filter-statut').value = 'tous';
+  $('filter-verif').value = 'tous';
   $('studio-search').value = '';
   $('theme-search').value = '';
 
@@ -182,6 +183,37 @@ const rowCache = new Map();
 const e = escapeHtml;
 const VISIONNAGE_LABEL = { 'Terminé': 'Terminé', 'En Visionnage': 'En cours', 'Arrêté': 'Arrêté' };
 const DIFFUSION_LABEL = { 'Terminé': 'Terminé', 'En Cours': 'En cours', 'Abandonné': 'Abandonné', 'Inconnu': 'Inconnu' };
+const VERIF_LABEL = { valide: 'Valide', a_verifier: 'À vérifier', incoherent: 'Incohérent' };
+const VERIF_ICON = { valide: '✓', a_verifier: '?', incoherent: '!' };
+
+// Pastille de vérification (visible seulement en mode admin).
+function verifBadge(a){
+  if(!a.verifStatut) return '';
+  const tip = VERIF_LABEL[a.verifStatut] + (a.verifDetails?.ecarts?.length ? ' — ' + a.verifDetails.ecarts.join(' ') : '');
+  return `<span class="verif-badge verif-${e(a.verifStatut)} admin-only" title="${e(tip)}" aria-label="${e(VERIF_LABEL[a.verifStatut])}">${VERIF_ICON[a.verifStatut]}</span>`;
+}
+
+function suiteTag(a){
+  return a.suiteAnnoncee ? '<span class="tag st-suite" title="Une suite est annoncée mais pas encore sortie">Suite annoncée</span>' : '';
+}
+
+// Bloc "Vérification" du verso (admin) : ce qui a été comparé et les écarts.
+function verifBlockHtml(a){
+  const d = a.verifDetails;
+  if(!a.verifStatut && !d) return '';
+  const items = [...(d?.ecarts || []).map(x => `<li>${e(x)}</li>`), ...(d?.modifs || []).map(x => `<li class="verif-modif">${e(x)}</li>`)];
+  const src = d?.source
+    ? `${e(d.source)}${d.titre_source ? ` : « ${e(d.titre_source)} »` : ''} — ${e(d.saisons)} fiche${d.saisons > 1 ? 's' : ''}, ${e(d.episodes)} ép.${d.films ? `, ${e(d.films)} film${d.films > 1 ? 's' : ''}` : ''}`
+    : 'Non trouvé sur MyAnimeList ni AniList';
+  return `
+    <div class="verif-block admin-only verif-${e(a.verifStatut || 'none')}">
+      <div class="verif-head">${verifBadgeInline(a)} <span>${e(src)}</span></div>
+      ${items.length ? `<ul>${items.join('')}</ul>` : ''}
+    </div>`;
+}
+function verifBadgeInline(a){
+  return a.verifStatut ? `<span class="verif-badge verif-${e(a.verifStatut)}">${VERIF_ICON[a.verifStatut]}</span><b>${e(VERIF_LABEL[a.verifStatut])}</b>` : '<b>Non vérifié</b>';
+}
 
 function coverImgHtml(url, extraClass = ''){
   const safe = safeUrl(url);
@@ -232,11 +264,12 @@ function panelViewHtml(a){
     <div class="facts">${facts.join('')}</div>
     <dl class="kv">
       ${a.genres.length ? `<dt>Genres</dt><dd class="wrap">${e(a.genres.join(', '))}</dd>` : ''}
-      <dt>Diffusion</dt><dd>${statusTag(a.statutDiffusion, DIFFUSION_LABEL)}</dd>
+      <dt>Diffusion</dt><dd>${statusTag(a.statutDiffusion, DIFFUSION_LABEL)}${suiteTag(a)}</dd>
       <dt>Visionnage</dt><dd>${statusTag(a.statutVisionnage, VISIONNAGE_LABEL)}</dd>
       <dt>Langue</dt><dd>${langTags(a)}</dd>
       ${a.themes.length ? `<dt class="themes-row">Thèmes</dt><dd class="themes-row wrap">${e(a.themes.join(', '))}</dd>` : ''}
     </dl>
+    ${verifBlockHtml(a)}
     <div class="panel-foot">
       <div class="score">${e(a.note)}<small>/10</small></div>
       ${a.favori ? '<span class="score-heart" title="Coup de cœur">♥</span>' : ''}
@@ -311,7 +344,7 @@ function buildCard(a){
       <div class="face front">
         ${coverImgHtml(a.coverImage)}
         <div class="front-top">
-          <span class="pill"><span class="star">★</span>${e(a.note)}</span>
+          <span class="front-badges"><span class="pill"><span class="star">★</span>${e(a.note)}</span>${verifBadge(a)}</span>
           ${heartBtn(a)}
         </div>
         <div class="front-info">
@@ -345,7 +378,7 @@ function buildRow(a){
     <div class="list-cell num col-year">${e(a.annee ?? '—')}</div>
     <div class="list-cell num col-eps">${e(a.episodes)} ép.</div>
     <div class="list-cell col-status">${statusTag(a.statutVisionnage, VISIONNAGE_LABEL)}</div>
-    <div class="list-score">${e(a.note)}<small>/10</small></div>
+    <div class="list-score">${verifBadge(a)}${e(a.note)}<small>/10</small></div>
     ${heartBtn(a)}
   `;
   return row;
@@ -416,6 +449,7 @@ function countAdvancedFilters(){
   let n = 0;
   if($('filter-langue').value !== 'tous') n++;
   if($('filter-statut').value !== 'tous') n++;
+  if($('filter-verif').value !== 'tous') n++;
   if($('studio-search').value.trim()) n++;
   if($('theme-search').value.trim()) n++;
   n += NUMERIC_KEYS.filter(k => numericFilter(k)).length;
@@ -427,6 +461,7 @@ function applyFilters(){
   const words = norm($('search').value.trim()).split(/\s+/).filter(Boolean);
   const langue = $('filter-langue').value;
   const statut = $('filter-statut').value;
+  const verif = $('filter-verif').value;
   const sort = $('sort').value;
   const studioQuery = norm($('studio-search').value.trim());
   const themeQuery = norm($('theme-search').value.trim());
@@ -437,7 +472,9 @@ function applyFilters(){
     if(favOnly && !a.favori) return false;
     if(visionnageFilter !== 'tous' && a.statutVisionnage !== visionnageFilter) return false;
     if(langue !== 'tous' && !a.langues.includes(langue)) return false;
-    if(statut !== 'tous' && a.statutDiffusion !== statut) return false;
+    if(statut === 'suite'){ if(!a.suiteAnnoncee) return false; }
+    else if(statut !== 'tous' && a.statutDiffusion !== statut) return false;
+    if(verif !== 'tous' && (a.verifStatut || 'aucun') !== verif) return false;
     if(studioQuery && !a.studios.some(s => norm(s).includes(studioQuery))) return false;
     if(themeQuery && !a.themes.some(t => norm(t).includes(themeQuery))) return false;
     if(checkedGenres.length && !a.genres.some(g => checkedGenres.includes(g))) return false;
@@ -1167,7 +1204,7 @@ function renderRankList(containerId, sorted, valueFn){
 const applyFiltersDebounced = debounce(applyFilters, 120);
 
 ['search', 'studio-search', 'theme-search'].forEach(id => $(id).addEventListener('input', applyFiltersDebounced));
-['filter-langue', 'filter-statut'].forEach(id => $(id).addEventListener('change', applyFilters));
+['filter-langue', 'filter-statut', 'filter-verif'].forEach(id => $(id).addEventListener('change', applyFilters));
 $('sort').addEventListener('change', () => { savePref('sort', $('sort').value); applyFilters(); });
 NUMERIC_KEYS.forEach(key => ['min', 'max', 'exact'].forEach(suffix => {
   $(`${key}-${suffix}`).addEventListener('input', applyFiltersDebounced);

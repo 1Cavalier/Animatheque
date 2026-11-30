@@ -16,11 +16,15 @@ jobs:
   ping:
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - name: Lecture légère de la base
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
         run: |
+          # Par défaut : les valeurs publiques du site (config.js)
+          [ -n "$SUPABASE_URL" ] || SUPABASE_URL=$(sed -n "s/.*supabaseUrl: *'\([^']*\)'.*/\1/p" config.js)
+          [ -n "$SUPABASE_KEY" ] || SUPABASE_KEY=$(sed -n "s/.*supabaseKey: *'\([^']*\)'.*/\1/p" config.js)
           if [ -z "$SUPABASE_URL" ] || [ -z "$SUPABASE_KEY" ]; then
             echo "Secrets SUPABASE_URL / SUPABASE_KEY non configurés"; exit 1
           fi

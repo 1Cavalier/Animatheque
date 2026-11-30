@@ -48,7 +48,12 @@ const DB = (() => {
       statutVisionnage: r.statut_visionnage,
       note: r.note,
       favori: !!r.favori,
-      coverImage: r.cover_image ?? null
+      coverImage: r.cover_image ?? null,
+      malId: r.mal_id ?? null,
+      verifStatut: r.verif_statut ?? null,
+      verifDetails: r.verif_details ?? null,
+      verifAt: r.verif_at ?? null,
+      suiteAnnoncee: !!r.suite_annoncee
     };
   }
 
@@ -68,7 +73,12 @@ const DB = (() => {
       statut_visionnage: a.statutVisionnage,
       note: a.note,
       favori: !!a.favori,
-      cover_image: a.coverImage ?? null
+      cover_image: a.coverImage ?? null,
+      mal_id: a.malId ?? null,
+      verif_statut: a.verifStatut ?? null,
+      verif_details: a.verifDetails ?? null,
+      verif_at: a.verifAt ?? null,
+      suite_annoncee: !!a.suiteAnnoncee
     };
   }
 

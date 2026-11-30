@@ -11,6 +11,8 @@ let promotingWatchlistId = null; // id de l'entrée "À voir" en train de passer
 let duplicateAcknowledged = false;
 let saving = false;
 let prefillToken = 0;            // annule un pré-remplissage devenu inutile
+// Infos de vérification non visibles dans le formulaire (id MAL, détails).
+let pendingMeta = { malId: null, verifDetails: null, verifAt: null, verifInitial: '' };
 
 /* ---------- Doublons ---------- */
 function findInCollection(...titles){
@@ -221,6 +223,18 @@ async function enrichFromFranchise(entry){
     autoSet('form-genres', f.genres);
     autoSet('form-themes', f.themes);
     $('form-statut').value = f.statutDiffusion;
+    $('form-suite').checked = f.suiteAnnoncee;
+    // Pastille : plusieurs fiches = saisons à vérifier, sinon valide.
+    const ecarts = f.needsCheck ? [`Saisons : ${f.seasons.length} fiches sur la source, nombre à confirmer (une « Part 2 » peut être la même saison).`] : [];
+    if(f.episodesIncomplete) ecarts.push('Diffusion en cours : nombre d\'épisodes à compléter.');
+    const verif = ecarts.length ? 'a_verifier' : 'valide';
+    if($('form-verif').value === pendingMeta.verifInitial) $('form-verif').value = verif;
+    pendingMeta = {
+      malId: base.malId || null,
+      verifDetails: AnimeAPI.details(f, { correspondance: 'choix manuel', titre_source: base.title, ecarts, modifs: [] }),
+      verifAt: new Date().toISOString(),
+      verifInitial: verif
+    };
     updateMalPreview();
     saisonsHint(f, sourceName);
     const n = f.seasons.length;
@@ -381,6 +395,9 @@ function fillForm(p = {}){
   $('form-visionnage').value = p.statutVisionnage || 'Terminé';
   $('form-note').value = p.note ?? '';
   $('form-favori').checked = !!p.favori;
+  $('form-verif').value = p.verifStatut || '';
+  $('form-suite').checked = !!p.suiteAnnoncee;
+  pendingMeta = { malId: p.malId ?? null, verifDetails: p.verifDetails ?? null, verifAt: p.verifAt ?? null, verifInitial: p.verifStatut || '' };
   resetAutoFill(p);
   updateMalPreview();
 }
@@ -472,7 +489,12 @@ async function confirmAddAnime(){
     statutVisionnage: $('form-visionnage').value,
     note,
     favori: $('form-favori').checked,
-    coverImage
+    coverImage,
+    malId: pendingMeta.malId,
+    verifStatut: $('form-verif').value || null,
+    verifDetails: pendingMeta.verifDetails,
+    verifAt: $('form-verif').value !== pendingMeta.verifInitial ? new Date().toISOString() : pendingMeta.verifAt,
+    suiteAnnoncee: $('form-suite').checked
   };
 
   // Si l'anime était dans "À voir" (bouton "J'ai vu", ou ajouté depuis la

@@ -33,8 +33,18 @@ const titleKey = v => norm(v).replace(/[^a-z0-9]+/g, '');
 const malImageKey = url => { const m = String(url || '').match(/\/images\/anime\/\d+\/\d+/); return m ? m[0] : null; };
 const uniq = list => [...new Set(list)];
 
+// Les valeurs publiques du site (config.js) servent par défaut : la clé
+// publique ne permet que la lecture, l'écriture reste protégée par la base.
+function publicConfig(){
+  const src = fs.readFileSync(path.join(__dirname, '..', 'config.js'), 'utf8');
+  const pick = k => (src.match(new RegExp(k + ":\\s*'([^']+)'")) || [])[1];
+  return { url: pick('supabaseUrl'), key: pick('supabaseKey') };
+}
+
 async function loadAnimes(){
-  const { SUPABASE_URL: url, SUPABASE_KEY: key } = process.env;
+  const pub = publicConfig();
+  const url = process.env.SUPABASE_URL || pub.url;
+  const key = process.env.SUPABASE_KEY || pub.key;
   if(!url || !key) throw new Error('SUPABASE_URL et SUPABASE_KEY sont requis');
   const all = [];
   for(let from = 0; ; from += 1000){
