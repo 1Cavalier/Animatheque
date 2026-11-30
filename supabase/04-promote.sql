@@ -22,14 +22,16 @@ begin
   insert into public.animes (
     titre, titre_original, studios, episodes, saisons, annee, film,
     genres, langues, themes, statut_diffusion, statut_visionnage,
-    note, favori, cover_image
+    note, favori, cover_image,
+    mal_id, verif_statut, verif_details, verif_at, suite_annoncee
   )
   select
     x.titre, x.titre_original, coalesce(x.studios, '{}'), coalesce(x.episodes, 0),
     coalesce(x.saisons, 1), x.annee, x.film, coalesce(x.genres, '{}'),
     coalesce(x.langues, '{vostfr}'), coalesce(x.themes, '{}'),
     coalesce(x.statut_diffusion, 'Terminé'), coalesce(x.statut_visionnage, 'Terminé'),
-    x.note, coalesce(x.favori, false), x.cover_image
+    x.note, coalesce(x.favori, false), x.cover_image,
+    x.mal_id, x.verif_statut, x.verif_details, x.verif_at, coalesce(x.suite_annoncee, false)
   from jsonb_populate_record(null::public.animes, p_anime) as x
   returning * into r;
 

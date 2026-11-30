@@ -17,16 +17,19 @@ const AnimeAPI = (() => {
   const ANILIST = 'https://graphql.anilist.co';
   const TIMEOUT_MS = 10000;
   const MAX_ENTRIES = 25; // garde-fou : jamais plus de 25 fiches par franchise
+  // Réglages modifiables (le script de vérification en masse ralentit le
+  // rythme et insiste davantage en cas d'erreur).
+  const cfg = { jikanGapMs: 400, anilistGapMs: 700, retries: 1 };
 
   const sleep = ms => new Promise(r => setTimeout(r, ms));
 
   // Une requête à la fois par service, avec un écart minimum
   // (Jikan : 3 req/s max ; AniList : 30 à 90 req/min).
-  function makeQueue(gapMs){
+  function makeQueue(gapKey){
     let last = 0, chain = Promise.resolve();
     return fn => {
       const run = chain.then(async () => {
-        const wait = last + gapMs - Date.now();
+        const wait = last + cfg[gapKey] - Date.now();
         if(wait > 0) await sleep(wait);
         try{ return await fn(); } finally { last = Date.now(); }
       });
@@ -34,8 +37,8 @@ const AnimeAPI = (() => {
       return run;
     };
   }
-  const jikanQueue = makeQueue(400);
-  const anilistQueue = makeQueue(700);
+  const jikanQueue = makeQueue('jikanGapMs');
+  const anilistQueue = makeQueue('anilistGapMs');
 
   async function fetchJson(url, options = {}, attempt = 1){
     const ctrl = new AbortController();
@@ -50,9 +53,9 @@ const AnimeAPI = (() => {
     }
     if(!res.ok){
       // 429 = trop de requêtes, 5xx = panne passagère : une seule nouvelle tentative
-      if((res.status === 429 || res.status >= 500) && attempt < 2){
+      if((res.status === 429 || res.status >= 500) && attempt <= cfg.retries){
         const retryAfter = Number(res.headers.get('Retry-After'));
-        await sleep(retryAfter > 0 && retryAfter < 10 ? retryAfter * 1000 : 1500);
+        await sleep(retryAfter > 0 && retryAfter < 30 ? retryAfter * 1000 : 1500 * 2 ** (attempt - 1));
         return fetchJson(url, options, attempt + 1);
       }
       throw new Error(`réponse HTTP ${res.status}`);
@@ -73,6 +76,7 @@ const AnimeAPI = (() => {
       title: item.title_english || item.title || '',
       titleEnglish: item.title_english || null,
       titleRomaji: item.title || null,
+      altTitles: [...new Set([...(item.titles || []).map(t => t.title), ...(item.title_synonyms || [])].filter(Boolean))],
       type: JIKAN_TYPES[item.type] || 'Autre',
       rawType: item.type || '',
       episodes: Number.isInteger(item.episodes) ? item.episodes : null,
@@ -124,7 +128,7 @@ const AnimeAPI = (() => {
 
   const AL_FIELDS = `
     id idMal format episodes status seasonYear startDate { year }
-    title { romaji english }
+    title { romaji english } synonyms
     coverImage { large medium }
     genres tags { name rank }
     studios(isMain: true) { nodes { name } }`;
@@ -145,6 +149,7 @@ const AnimeAPI = (() => {
       title: m.title?.english || m.title?.romaji || '',
       titleEnglish: m.title?.english || null,
       titleRomaji: m.title?.romaji || null,
+      altTitles: [...new Set([m.title?.english, m.title?.romaji, ...(m.synonyms || [])].filter(Boolean))],
       type: AL_FORMATS[m.format] || 'Autre',
       rawType: m.format || '',
       episodes: Number.isInteger(m.episodes) ? m.episodes : null,
@@ -210,15 +215,31 @@ const AnimeAPI = (() => {
     « suite » et « préquelle » dans les deux sens (fiche choisie = n'importe
     quelle saison). Les OVA, spéciaux et histoires parallèles sont ignorés.
   */
-  async function franchise(entry){
-    const getFull = entry.source === 'anilist' ? fullAniList : fullJikan;
-    const startId = entry.source === 'anilist' ? entry.alId : entry.malId;
+  const fullCache = new Map();
+  async function getFullCached(source, id){
+    const key = source + ':' + id;
+    if(!fullCache.has(key)){
+      const p = (source === 'anilist' ? fullAniList : fullJikan)(id);
+      fullCache.set(key, p);
+      p.catch(() => fullCache.delete(key));
+    }
+    return fullCache.get(key);
+  }
+
+  // isOther(fiche) → true si la fiche correspond à un AUTRE anime déjà
+  // présent dans la collection (ex. Boruto à la suite de Naruto) : on
+  // s'arrête alors à cette frontière.
+  async function franchise(entry, { isOther = null } = {}){
+    const source = entry.source;
+    const startId = source === 'anilist' ? entry.alId : entry.malId;
     const seen = new Map();
+    const stopped = [];
     const queue = [startId];
     while(queue.length && seen.size < MAX_ENTRIES){
       const id = queue.shift();
-      if(seen.has(id)) continue;
-      const full = await getFull(id);
+      if(seen.has(id) || stopped.some(e => (e.alId ?? e.malId) === id)) continue;
+      const full = await getFullCached(source, id);
+      if(id !== startId && isOther && isOther(full)){ stopped.push(full); continue; }
       seen.set(id, full);
       for(const l of full.links){
         if((l.relation === 'Sequel' || l.relation === 'Prequel') && !seen.has(l.id)) queue.push(l.id);
@@ -226,7 +247,9 @@ const AnimeAPI = (() => {
     }
     const entries = [...seen.values()].sort((a, b) =>
       (a.year ?? 9999) - (b.year ?? 9999) || (a.malId ?? a.alId) - (b.malId ?? b.alId));
-    return summarize(entries, seen.size >= MAX_ENTRIES && queue.length > 0);
+    const summary = summarize(entries, seen.size >= MAX_ENTRIES && queue.length > 0);
+    summary.excluded = stopped;
+    return summary;
   }
 
   const union = lists => [...new Set(lists.flat().filter(Boolean))];
@@ -234,11 +257,15 @@ const AnimeAPI = (() => {
   // Applique les règles de la collection : 1 fiche TV/ONA = 1 saison, les
   // films sont comptés à part, les épisodes sont additionnés.
   function summarize(entries, truncated = false){
-    const seasons = entries.filter(e => e.type === 'TV' || e.type === 'ONA');
-    const movies = entries.filter(e => e.type === 'Movie');
-    const base = seasons[0] || entries[0];
+    // Une suite annoncée mais pas encore sortie ne compte ni comme saison
+    // ni comme film : elle allume seulement « suite annoncée ».
+    const released = entries.filter(e => e.status !== 'upcoming');
+    const upcoming = entries.filter(e => e.status === 'upcoming');
+    const seasons = released.filter(e => e.type === 'TV' || e.type === 'ONA');
+    const movies = released.filter(e => e.type === 'Movie');
+    const base = seasons[0] || released[0] || entries[0];
     const episodesKnown = seasons.filter(e => e.episodes !== null);
-    const live = entries.some(e => e.status === 'airing' || e.status === 'upcoming');
+    const airing = entries.some(e => e.status === 'airing');
     return {
       entries,
       seasons,
@@ -257,11 +284,70 @@ const AnimeAPI = (() => {
       studios: union(entries.map(e => e.studios)),
       genres: union(entries.map(e => e.genres)),
       themes: union(entries.map(e => e.themes)),
-      statutDiffusion: live ? 'En Cours'
+      upcoming,
+      suiteAnnoncee: upcoming.length > 0,
+      statutDiffusion: airing ? 'En Cours'
         : entries.length && entries.every(e => e.status === 'cancelled') ? 'Abandonné'
-        : entries.some(e => e.status === 'finished') ? 'Terminé' : 'Inconnu'
+        : released.some(e => e.status === 'finished') ? 'Terminé'
+        : upcoming.length ? 'En Cours' : 'Inconnu'
     };
   }
 
-  return { search, franchise, summarize, get lastSource(){ return lastSource; } };
+  /*
+    Compare une fiche de la collection à ce qui a été trouvé.
+    Renvoie { statut: 'valide' | 'a_verifier' | 'incoherent', ecarts: [...] }
+    - incohérent : épisodes ou année clairement différents
+    - à vérifier : saisons ambiguës (plusieurs fiches), petit écart,
+      saison en cours, correspondance incertaine
+    - valide     : tout concorde
+  */
+  function assess(anime, f, { uncertain = false } = {}){
+    const incoherent = [], check = [];
+    if(uncertain) check.push('Correspondance incertaine : vérifie que c\'est le bon anime.');
+    if(f.seasons.length === 0 && f.movies.length) {
+      // film seul : on ne compare que l'année
+    } else {
+      const E = f.episodes, e = anime.episodes || 0;
+      const diff = Math.abs(e - E);
+      if(f.episodesIncomplete || f.statutDiffusion === 'En Cours'){
+        if(e > E + 30 && E > 0) incoherent.push(`Épisodes : ${e} en base, ${E} sortis d'après la source.`);
+        else if(diff) check.push(`Épisodes : ${e} en base, ${E}${f.episodesIncomplete ? '+' : ''} d'après la source (diffusion en cours).`);
+      } else if(E > 0 && diff > Math.max(2, Math.round(E * 0.1))){
+        incoherent.push(`Épisodes : ${e} en base, ${E} d'après la source.`);
+      } else if(diff){
+        check.push(`Épisodes : ${e} en base, ${E} d'après la source.`);
+      }
+      const s = anime.saisons || 1;
+      if(s !== f.saisons){
+        if(f.seasons.length > 1) check.push(`Saisons : ${s} en base, ${f.seasons.length} fiches sur la source (une « Part 2 » peut être la même saison).`);
+        else check.push(`Saisons : ${s} en base, 1 seule fiche sur la source${(f.episodes || 0) > 30 ? ' (longue série : peut-être découpée en saisons à la diffusion)' : ''}.`);
+      } else if(f.seasons.length > 1){
+        // même nombre : rien à signaler
+      }
+    }
+    if(anime.annee && f.year && Math.abs(anime.annee - f.year) > 1) incoherent.push(`Année : ${anime.annee} en base, ${f.year} d'après la source.`);
+    const films = anime.film || 0;
+    if(f.films > films) check.push(`Films : ${films} en base, ${f.films} trouvé(s) dans la suite de la série.`);
+    if(f.truncated) check.push('Franchise très longue : seules les 25 premières fiches ont été lues.');
+    const statut = incoherent.length ? 'incoherent' : check.length ? 'a_verifier' : 'valide';
+    return { statut, ecarts: [...incoherent, ...check] };
+  }
+
+  // Résumé compact enregistré en base (colonne verif_details).
+  function details(f, extra = {}){
+    const brief = e => ({ titre: e.title, annee: e.year, type: e.rawType || e.type, episodes: e.episodes, statut: e.status, mal_id: e.malId });
+    return {
+      source: f.base?.source === 'anilist' ? 'AniList' : 'MyAnimeList',
+      saisons: f.seasons.length, episodes: f.episodes, films: f.films,
+      statut_diffusion: f.statutDiffusion, suite_annoncee: f.suiteAnnoncee,
+      fiches: [...f.seasons, ...f.movies].map(brief),
+      a_venir: f.upcoming.map(brief),
+      hors_franchise: (f.excluded || []).map(e => e.title),
+      ...extra
+    };
+  }
+
+  function configure(opts){ Object.assign(cfg, opts); }
+
+  return { search, franchise, summarize, assess, details, configure, get lastSource(){ return lastSource; } };
 })();
