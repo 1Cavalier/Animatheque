@@ -17,6 +17,8 @@
      PROGRESS_FILE                progression (défaut : suites-progress.json) —
                                   relancer reprend là où ça s'est arrêté
      PROGRESS_MAX_AGE_H           au-delà, une progression est ignorée (défaut 24)
+     COLLECTION_FILE              lire la collection depuis un export JSON (lignes de
+                                  la table animes) au lieu de la base — rapport seul
    Sorties : suites-rapport.json, suites-rapport.md, suites-changements.sql
    ============================================================ */
 const fs = require('fs');
@@ -51,7 +53,8 @@ async function rest(method, pathQuery, key, body){
 
 async function chargerCollection(){
   const rows = [];
-  for(let from = 0; ; from += 1000){
+  if(env.COLLECTION_FILE) rows.push(...JSON.parse(fs.readFileSync(env.COLLECTION_FILE, 'utf8')));
+  else for(let from = 0; ; from += 1000){
     const page = await rest('GET', `animes?select=id,titre,titre_original,annee,mal_id,statut_diffusion,statut_visionnage&order=id&offset=${from}&limit=1000`, READ_KEY);
     rows.push(...page);
     if(page.length < 1000) break;
@@ -73,7 +76,8 @@ const ecrireProgression = p => fs.writeFileSync(PROGRESS_FILE, JSON.stringify(p,
 const sql = s => `'${String(s).replace(/'/g, "''")}'`;
 
 async function main(){
-  if(!URL_ || !READ_KEY) throw new Error('SUPABASE_URL / SUPABASE_KEY manquants.');
+  if(!env.COLLECTION_FILE && (!URL_ || !READ_KEY)) throw new Error('SUPABASE_URL / SUPABASE_KEY manquants.');
+  if(env.COLLECTION_FILE && APPLY) throw new Error('COLLECTION_FILE : rapport seul (APPLY impossible).');
   if(APPLY && !SERVICE_KEY) console.warn('⚠ APPLY demandé mais SUPABASE_SERVICE_KEY absent : rapport seul, rien n\'est enregistré.');
   const collection = await chargerCollection();
   const prog = lireProgression();
