@@ -1,7 +1,0 @@
-437 fiches, 437 à traiter, 0 déjà faites (progression).
-[1/437] #1 Demon Slayer : erreur (service injoignable), sera retentée à la prochaine reprise
-[2/437] #2 L'Attaque des Titans : erreur (service injoignable), sera retentée à la prochaine reprise
-[3/437] #3 Sword Art Online : erreur (service injoignable), sera retentée à la prochaine reprise
-[4/437] #4 Sword Art Online: Progressive : erreur (service injoignable), sera retentée à la prochaine reprise
-[5/437] #5 Gun Gale Online : erreur (service injoignable), sera retentée à la prochaine reprise
-5 erreurs de suite : arrêt. Relance pour reprendre (progression gardée).

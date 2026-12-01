@@ -23,6 +23,7 @@ jobs:
       - name: Détection (rapport seul)
         run: |
           mkdir -p data/suites
+          curl -sS -m 20 -o /dev/null -w 'curl jikan: %{http_code}\n' https://api.jikan.moe/v4/anime/20 2>&1 | tee data/suites/curl.txt || true
           node tools/detect-suites.js 2>&1 | tee data/suites/journal.txt || true
           # relance
       - name: Recommit du rapport

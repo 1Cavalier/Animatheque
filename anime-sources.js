@@ -47,7 +47,8 @@ const AnimeAPI = (() => {
     try{
       res = await fetch(url, { ...options, signal: ctrl.signal });
     } catch(err){
-      throw new Error(err.name === 'AbortError' ? 'délai dépassé' : 'service injoignable');
+      const cause = err.cause?.code || err.cause?.message;
+      throw new Error(err.name === 'AbortError' ? 'délai dépassé' : `service injoignable${cause ? ` (${cause})` : ''}`);
     } finally {
       clearTimeout(timer);
     }
