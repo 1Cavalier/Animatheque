@@ -1,2 +1,0 @@
-curl: (28) Connection timed out after 20001 milliseconds
-curl jikan: 000
