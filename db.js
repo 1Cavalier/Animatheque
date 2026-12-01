@@ -49,8 +49,7 @@ const DB = (() => {
       note: r.note,
       favori: !!r.favori,
       coverImage: r.cover_image ?? null,
-      malId: r.mal_id ?? null,
-      suiteAnnoncee: !!r.suite_annoncee
+      malId: r.mal_id ?? null
     };
   }
 
@@ -71,8 +70,7 @@ const DB = (() => {
       note: a.note,
       favori: !!a.favori,
       cover_image: a.coverImage ?? null,
-      mal_id: a.malId ?? null,
-      suite_annoncee: !!a.suiteAnnoncee
+      mal_id: a.malId ?? null
     };
   }
 

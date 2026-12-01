@@ -228,7 +228,6 @@ async function enrichFromFranchise(entry){
     autoSet('form-genres', f.genres);
     autoSet('form-themes', f.themes);
     $('form-statut').value = f.statutDiffusion;
-    $('form-suite').checked = f.suiteAnnoncee;
     pendingMalId = base.malId || null;
     updateMalPreview();
     saisonsHint(f, sourceName);
@@ -390,7 +389,6 @@ function fillForm(p = {}){
   $('form-visionnage').value = p.statutVisionnage || 'Terminé';
   $('form-note').value = p.note ?? '';
   $('form-favori').checked = !!p.favori;
-  $('form-suite').checked = !!p.suiteAnnoncee;
   pendingMalId = p.malId ?? null;
   resetAutoFill(p);
   updateMalPreview();
@@ -484,9 +482,7 @@ async function confirmAddAnime(){
     note,
     favori: $('form-favori').checked,
     coverImage,
-    malId: pendingMalId,
-    // « Suite à venir » implique « suite annoncée » (champ gardé synchronisé)
-    suiteAnnoncee: $('form-suite').checked || $('form-statut').value === 'Suite à venir'
+    malId: pendingMalId
   };
 
   // Si l'anime était dans "À voir" (bouton "J'ai vu", ou ajouté depuis la

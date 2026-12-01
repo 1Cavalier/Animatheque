@@ -183,12 +183,6 @@ const e = escapeHtml;
 const VISIONNAGE_LABEL = { 'Terminé': 'Terminé', 'En Visionnage': 'En cours', 'Arrêté': 'Arrêté' };
 const DIFFUSION_LABEL = { 'Terminé': 'Terminé', 'En Cours': 'En cours', 'Suite à venir': 'Suite à venir', 'Abandonné': 'Abandonné', 'Inconnu': 'Inconnu' };
 
-function suiteTag(a){
-  // « Arrêté » : plus de suivi des suites. « Suite à venir » le dit déjà.
-  if(!a.suiteAnnoncee || a.statutVisionnage === 'Arrêté' || a.statutDiffusion === 'Suite à venir') return '';
-  return '<span class="tag st-suite" title="Une suite est annoncée mais pas encore sortie">Suite annoncée</span>';
-}
-
 function coverImgHtml(url, extraClass = ''){
   const safe = safeUrl(url);
   if(!safe) return '';
@@ -238,7 +232,7 @@ function panelViewHtml(a){
     <div class="facts">${facts.join('')}</div>
     <dl class="kv">
       ${a.genres.length ? `<dt>Genres</dt><dd class="wrap">${e(a.genres.join(', '))}</dd>` : ''}
-      <dt>Diffusion</dt><dd>${statusTag(a.statutDiffusion, DIFFUSION_LABEL)}${suiteTag(a)}</dd>
+      <dt>Diffusion</dt><dd>${statusTag(a.statutDiffusion, DIFFUSION_LABEL)}</dd>
       <dt>Visionnage</dt><dd>${statusTag(a.statutVisionnage, VISIONNAGE_LABEL)}</dd>
       <dt>Langue</dt><dd>${langTags(a)}</dd>
       ${a.themes.length ? `<dt class="themes-row">Thèmes</dt><dd class="themes-row wrap">${e(a.themes.join(', '))}</dd>` : ''}
@@ -443,8 +437,7 @@ function applyFilters(){
     if(favOnly && !a.favori) return false;
     if(visionnageFilter !== 'tous' && a.statutVisionnage !== visionnageFilter) return false;
     if(langue !== 'tous' && !a.langues.includes(langue)) return false;
-    if(statut === 'suite'){ if(!a.suiteAnnoncee || a.statutVisionnage === 'Arrêté') return false; }
-    else if(statut !== 'tous' && a.statutDiffusion !== statut) return false;
+    if(statut !== 'tous' && a.statutDiffusion !== statut) return false;
     if(studioQuery && !a.studios.some(s => norm(s).includes(studioQuery))) return false;
     if(themeQuery && !a.themes.some(t => norm(t).includes(themeQuery))) return false;
     if(checkedGenres.length && !a.genres.some(g => checkedGenres.includes(g))) return false;
