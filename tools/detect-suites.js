@@ -6,8 +6,10 @@
     node tools/detect-suites.js)
 
    Pour chaque fiche non « Arrêté » : Suites.detecter() (suites.js)
-   donne le statut de diffusion d'après MyAnimeList. Seul
-   statut_diffusion peut changer ; dans le doute, rien ne change.
+   donne le statut de diffusion d'après MyAnimeList (AniList en secours).
+   Changent seulement : statut_diffusion, et statut_visionnage
+   « Terminé » → « En Visionnage » quand une saison est sortie mais pas
+   dans la fiche. Dans le doute, rien ne change.
 
    Variables d'environnement :
      SUPABASE_URL, SUPABASE_KEY   lecture (par défaut : config.js, clé publique)
@@ -38,8 +40,8 @@ const PROGRESS_FILE = env.PROGRESS_FILE || path.join(root, 'suites-progress.json
 const MAX_AGE_MS = (Number(env.PROGRESS_MAX_AGE_H) || 24) * 3600e3;
 const MAX_ERREURS_DE_SUITE = 5;
 
-// Jikan : 3 requêtes/s maximum → une requête toutes les 400 ms, on insiste en cas de 429/5xx.
-AnimeAPI.configure({ jikanGapMs: 400, retries: 4 });
+// Jikan : 3 requêtes/s maximum → une requête toutes les 400 ms ; AniList (secours) : 30/min.
+AnimeAPI.configure({ jikanGapMs: 400, anilistGapMs: 2100, retries: 4 });
 
 async function rest(method, pathQuery, key, body){
   const res = await fetch(`${URL_}/rest/v1/${pathQuery}`, {
@@ -55,11 +57,12 @@ async function chargerCollection(){
   const rows = [];
   if(env.COLLECTION_FILE) rows.push(...JSON.parse(fs.readFileSync(env.COLLECTION_FILE, 'utf8')));
   else for(let from = 0; ; from += 1000){
-    const page = await rest('GET', `animes?select=id,titre,titre_original,annee,mal_id,statut_diffusion,statut_visionnage&order=id&offset=${from}&limit=1000`, READ_KEY);
+    const page = await rest('GET', `animes?select=id,titre,titre_original,annee,mal_id,saisons,episodes,film,statut_diffusion,statut_visionnage&order=id&offset=${from}&limit=1000`, READ_KEY);
     rows.push(...page);
     if(page.length < 1000) break;
   }
   return rows.map(r => ({ id: r.id, titre: r.titre, titreOriginal: r.titre_original, annee: r.annee, malId: r.mal_id,
+    saisons: r.saisons, episodes: r.episodes, film: r.film,
     statutDiffusion: r.statut_diffusion, statutVisionnage: r.statut_visionnage }));
 }
 
@@ -93,9 +96,9 @@ async function main(){
     }
     try{
       const r = await Suites.detecter(a, { collection, api: AnimeAPI });
-      prog.resultats[a.id] = { id: a.id, titre: a.titre, avant: a.statutDiffusion, apres: r.statut, ...r, statut: undefined };
+      prog.resultats[a.id] = { id: a.id, titre: a.titre, avant: a.statutDiffusion, apres: r.statut, vis_avant: a.statutVisionnage, ...r, statut: undefined };
       erreursDeSuite = 0;
-      console.log(`[${i + 1}/${aTraiter.length}] #${a.id} ${a.titre} : ${a.statutDiffusion} → ${r.statut ?? `inchangé (${r.raison})`}`);
+      console.log(`[${i + 1}/${aTraiter.length}] #${a.id} ${a.titre} (${r.source || '?'}) : ${a.statutDiffusion} → ${r.statut ?? `inchangé (${r.raison})`}${r.visionnage ? ` · visionnage → En cours (${r.non_vues.join(', ')})` : ''}`);
     } catch(err){
       erreursDeSuite++;
       console.log(`[${i + 1}/${aTraiter.length}] #${a.id} ${a.titre} : erreur (${err.message}), sera retentée à la prochaine reprise`);
@@ -114,10 +117,14 @@ async function main(){
   const manquants = aTraiter.filter(a => !prog.resultats[a.id]);
   const changements = res.filter(r => r.apres && r.apres !== r.avant && r.avant !== 'Abandonné');
   const doutes = res.filter(r => !r.ignore && !r.apres);
+  const vision = res.filter(r => r.visionnage === 'En Visionnage' && r.vis_avant === 'Terminé');
+  const visionDoutes = res.filter(r => r.visionnage_doute);
 
   fs.writeFileSync(path.join(root, 'suites-changements.sql'),
     '-- Détection des suites : seul statut_diffusion change (fiche inchangée entre-temps, jamais « Arrêté »)\n' +
-    changements.map(r => `update public.animes set statut_diffusion = ${sql(r.apres)} where id = ${r.id} and statut_diffusion = ${sql(r.avant)} and statut_visionnage <> 'Arrêté';`).join('\n') + '\n');
+    changements.map(r => `update public.animes set statut_diffusion = ${sql(r.apres)} where id = ${r.id} and statut_diffusion = ${sql(r.avant)} and statut_visionnage <> 'Arrêté';`).join('\n') + '\n' +
+    '-- Saison déjà sortie mais pas dans la fiche : visionnage « Terminé » → « En Visionnage »\n' +
+    vision.map(r => `update public.animes set statut_visionnage = 'En Visionnage' where id = ${r.id} and statut_visionnage = 'Terminé';`).join('\n') + '\n');
 
   if(APPLY && SERVICE_KEY){
     for(const r of changements){
@@ -126,6 +133,13 @@ async function main(){
         SERVICE_KEY, { statut_diffusion: r.apres });
       r.applique = rows.length === 1;
       prog.resultats[r.id].applique = r.applique;
+      ecrireProgression(prog);
+    }
+    for(const r of vision){
+      if(r.vis_applique) continue;
+      const rows = await rest('PATCH', `animes?id=eq.${r.id}&statut_visionnage=eq.${encodeURIComponent('Terminé')}`, SERVICE_KEY, { statut_visionnage: 'En Visionnage' });
+      r.vis_applique = rows.length === 1;
+      prog.resultats[r.id].vis_applique = r.vis_applique;
       ecrireProgression(prog);
     }
   }
@@ -139,6 +153,10 @@ async function main(){
     apres: compte(apresFinal),
     changements: changements.map(r => ({ id: r.id, titre: r.titre, avant: r.avant, apres: r.apres, a_venir: r.a_venir, en_diffusion: r.en_diffusion, applique: r.applique })),
     doutes: doutes.map(r => ({ id: r.id, titre: r.titre, statut: r.avant, raison: r.raison })),
+    visionnage: vision.map(r => ({ id: r.id, titre: r.titre, non_vues: r.non_vues, source: r.source, applique: r.vis_applique })),
+    visionnage_doutes: visionDoutes.map(r => ({ id: r.id, titre: r.titre, raison: r.visionnage_doute, non_vues: r.non_vues })),
+    films_sortis: res.filter(r => r.films_sortis).map(r => ({ id: r.id, titre: r.titre, films: r.films_sortis })),
+    sources: res.reduce((m, r) => (r.source && (m[r.source] = (m[r.source] || 0) + 1), m), {}),
     non_traitees: manquants.map(a => ({ id: a.id, titre: a.titre })),
     ignorees_arrete: res.filter(r => r.ignore).length
   };
@@ -153,6 +171,11 @@ async function main(){
     ...changements.map(r => `- #${r.id} ${r.titre} : ${r.avant} → **${r.apres}**${r.apres === 'Suite à venir' ? ` — ${suite(r)}` : ''}`), '',
     `## Laissées telles quelles par doute (${doutes.length})`, '',
     ...doutes.map(r => `- #${r.id} ${r.titre} (${r.avant}) : ${r.raison}`), '',
+    `## Visionnage → En cours : saison sortie, pas dans ta fiche (${vision.length})`, '',
+    ...vision.map(r => `- #${r.id} ${r.titre} — non vu : ${r.non_vues.join(', ')}${r.source === 'AniList' ? ' (AniList)' : ''}`), '',
+    `## Visionnage laissé tel quel par doute (${visionDoutes.length})`, '',
+    ...visionDoutes.map(r => `- #${r.id} ${r.titre} : ${r.visionnage_doute}`), '',
+    `Sources : ${JSON.stringify(rapport.sources)}`, '',
     ...(manquants.length ? [`## Non traitées (erreur réseau, ${manquants.length}) : relancer pour reprendre`, '', ...manquants.map(a => `- #${a.id} ${a.titre}`), ''] : [])
   ].join('\n');
   fs.writeFileSync(path.join(root, 'suites-rapport.md'), md);

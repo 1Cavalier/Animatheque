@@ -8,8 +8,8 @@ const Suites = require('../suites.js');
 
 // Fiches MyAnimeList simulées (format de anime-sources.js)
 const MAL = {};
-const fiche = (malId, title, type, status, sequels = [], year = 2020) =>
-  (MAL[malId] = { malId, title, titleEnglish: null, titleRomaji: title, altTitles: [], type, rawType: type, status, year,
+const fiche = (malId, title, type, status, sequels = [], year = 2020, episodes = 12) =>
+  (MAL[malId] = { malId, title, titleEnglish: null, titleRomaji: title, altTitles: [], type, rawType: type, status, year, episodes,
     links: sequels.map(id => ({ relation: 'Sequel', id })) });
 
 fiche(1, 'Frieren', 'TV', 'finished', [2], 2023);
@@ -29,10 +29,15 @@ fiche(43, 'Boruto: Two Blue Vortex', 'TV', 'upcoming', [], null);
 fiche(50, 'Gate', 'TV', 'finished', [51], 2015);
 fiche(51, 'Totally Different Show', 'TV', 'upcoming', [], null);          // suite au titre différent → doute
 fiche(60, 'Some Other Anime', 'TV', 'finished', [], 1999);
+fiche(70, 'Mob Psycho 100', 'TV', 'finished', [71], 2016, 12);
+fiche(71, 'Mob Psycho 100 II', 'TV', 'finished', [], 2019, 13);              // saison 2 sortie, non vue
+fiche(80, 'Vinland Saga', 'TV', 'finished', [81], 2019, 24);
+fiche(81, 'Vinland Saga Part 2', 'TV', 'finished', [], 2020, 24);            // « Part 2 » : même saison
 
 let appels = 0;
 const api = {
   getMal: async id => { appels++; if(!MAL[id]) throw new Error('absent'); return MAL[id]; },
+  summarize: AnimeAPI.summarize,
   searchMal: async q => Object.values(MAL).filter(e => e.title.toLowerCase() === q.toLowerCase()),
   sameSeries: AnimeAPI.sameSeries
 };
@@ -41,7 +46,11 @@ const A = (id, titre, malId, extra = {}) => ({ id, titre, malId, annee: MAL[malI
 const collection = [
   A(1, 'Frieren', 1), A(2, 'Kaiju No. 8', 10), A(3, 'Chainsaw Man', 20), A(4, 'Erased', 30),
   A(5, 'Naruto', 40), A(6, 'Naruto Shippuden', 41), A(7, 'Boruto', 42, { statutVisionnage: 'Arrêté' }),
-  A(8, 'Gate', 50), A(9, 'Mauvais identifiant', 60, { annee: 2015 })
+  A(8, 'Gate', 50), A(9, 'Mauvais identifiant', 60, { annee: 2015 }),
+  A(10, 'Mob Psycho 100', 70, { saisons: 1, episodes: 12 }),
+  A(11, 'Vinland Saga', 80, { saisons: 1, episodes: 48 }),
+  A(12, 'Mob Psycho 100 (déjà vu en entier)', 70, { titre: 'Mob Psycho 100', saisons: 1, episodes: 25 }),
+  A(13, 'Mob Psycho 100', 70, { saisons: 1, episodes: 12, statutVisionnage: 'En Visionnage' })
 ];
 const run = a => Suites.detecter(a, { collection, api });
 
@@ -53,7 +62,13 @@ const tests = [
   ['Naruto (Shippuden a sa fiche) reste Terminé', 5, r => assert.strictEqual(r.statut, 'Terminé')],
   ['Naruto Shippuden : Boruto sorti, autre série → Terminé', 6, r => assert.strictEqual(r.statut, 'Terminé')],
   ['suite au titre différent → doute, rien ne change', 8, r => { assert.strictEqual(r.statut, null); assert.match(r.raison, /titre différent/); }],
-  ['identifiant MAL qui ne correspond pas → doute', 9, r => { assert.strictEqual(r.statut, null); assert.match(r.raison, /ne ressemble pas/); }]
+  ['identifiant MAL qui ne correspond pas → doute', 9, r => { assert.strictEqual(r.statut, null); assert.match(r.raison, /ne ressemble pas/); }],
+  ['visionnage : saison 2 sortie non vue → En Visionnage', 10, r => { assert.strictEqual(r.visionnage, 'En Visionnage'); assert.deepStrictEqual(r.non_vues, ['Mob Psycho 100 II']); }],
+  ['visionnage : « Part 2 » = même saison → rien', 11, r => assert.strictEqual(r.visionnage, undefined)],
+  ['visionnage : épisodes de la fiche couvrent déjà la suite → doute', 12, r => { assert.strictEqual(r.visionnage, null); assert.ok(r.visionnage_doute); }],
+  ['visionnage : déjà « En cours » → pas touché', 13, r => assert.strictEqual(r.visionnage, undefined)],
+  ['visionnage : Naruto (Shippuden a sa fiche) → rien', 5, r => assert.strictEqual(r.visionnage, undefined)],
+  ['visionnage : saison annoncée seulement (pas sortie) → rien', 2, r => assert.strictEqual(r.visionnage, undefined)]
 ];
 
 (async () => {

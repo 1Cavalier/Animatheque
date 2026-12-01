@@ -12,6 +12,11 @@
                        suite (saison ou film) « Not yet aired » ;
      'Terminé'       : terminé et aucune suite non sortie n'est annoncée ;
      null            : dans le doute (on ne change rien), voir `raison`.
+   Et, pour une fiche vue (« Terminé ») : visionnage = 'En Visionnage' quand
+   une saison de la même série est déjà sortie mais pas dans ta fiche
+   (non_vues), null sinon (visionnage_doute dans le doute).
+   Source : MyAnimeList (Jikan) ; AniList en secours si Jikan ne répond pas
+   (mêmes identifiants MAL), indiqué dans `source`.
 
    Une suite déjà sortie ne compte pas. On suit les liens « Sequel » de
    MyAnimeList tant qu'on reste dans la même série (Saison 2, Part 2,
@@ -93,6 +98,7 @@ const Suites = (() => {
     const aVenir = [];          // suites non sorties (saison ou film)
     const enDiffusion = [];     // fiches de la série en cours de diffusion
     const doutes = [];
+    const serie = [depart];     // fiches déjà sorties de la même série (pour le visionnage)
     if(depart.status === 'airing') enDiffusion.push(depart);
 
     while(aSuivre.length){
@@ -115,11 +121,13 @@ const Suites = (() => {
         }
         if(principal && !memeSerie) continue;     // autre série de la franchise : on s'arrête
         if(s.status === 'airing' && principal) enDiffusion.push(s);
+        serie.push(s);
         aSuivre.push(s);                          // suite déjà sortie : on continue derrière
       }
     }
 
-    const base = { mal_id: malId, fiches_lues: lues.size };
+    const base = { mal_id: malId, fiches_lues: lues.size, source: depart.source === 'anilist' ? 'AniList' : 'MyAnimeList',
+      ...visionnage(anime, serie, api, doutes) };
     if(enDiffusion.length) return { statut: 'En Cours', ...base, en_diffusion: enDiffusion.map(brief) };
     if(doutes.length) return doute(doutes.join(' '), { ...base, a_venir: aVenir.map(brief) });
     const fini = depart.status === 'finished' || depart.status === 'unknown';
@@ -127,6 +135,32 @@ const Suites = (() => {
     if(aVenir.length) return { statut: 'Suite à venir', ...base, a_venir: aVenir.map(brief) };
     if(depart.status === 'unknown') return doute('Statut inconnu sur MyAnimeList et aucune suite annoncée.', base);
     return { statut: 'Terminé', ...base };
+  }
+
+  /*
+    Saisons déjà sorties mais pas encore vues : la même série compte plus
+    de saisons sorties (règle « Part X » : une Part 2 reste la même saison)
+    que ta fiche, ET les épisodes de ta fiche ne couvrent que ses premières
+    saisons. Seulement pour une fiche « Terminé » (visionnage) ; les films
+    ne comptent pas (ils sont seulement listés).
+    Renvoie { visionnage: 'En Visionnage' | null, non_vues, visionnage_doute }.
+  */
+  function visionnage(anime, serie, api, doutes){
+    if((anime.statutVisionnage ?? anime.statut_visionnage) !== 'Terminé') return {};
+    const tri = [...serie].sort((a, b) => (a.year ?? 9999) - (b.year ?? 9999) || String(a.malId).localeCompare(String(b.malId), undefined, { numeric: true }));
+    const f = api.summarize(tri);
+    const fs = anime.saisons || 1, fe = anime.episodes || 0;
+    const films = f.movies.map(m => m.title);
+    const filmsNonVus = f.films > (anime.film || 0) ? films : [];
+    if(f.seasonGroups.length <= fs) return filmsNonVus.length ? { films_sortis: filmsNonVus } : {};
+    const nonVues = f.seasonGroups.slice(fs).map(g => g.map(e => e.title).join(' + '));
+    const epsVus = f.seasonGroups.slice(0, fs).flat().reduce((s, e) => s + (e.episodes || 0), 0);
+    const marge = Math.max(2, Math.round(epsVus * 0.1));
+    const res = { saisons_sorties: f.seasonGroups.length, non_vues: nonVues, ...(filmsNonVus.length ? { films_sortis: filmsNonVus } : {}) };
+    if(doutes.length) return { ...res, visionnage: null, visionnage_doute: 'Franchise ambiguë : ' + doutes.join(' ') };
+    if(fe > epsVus + marge)
+      return { ...res, visionnage: null, visionnage_doute: `Ta fiche a ${fs} saison${fs > 1 ? 's' : ''} mais ${fe} ép. (plus que les ${epsVus} ép. de ses ${fs} premières saisons) : elle couvre peut-être déjà la suite.` };
+    return { ...res, visionnage: 'En Visionnage' };
   }
 
   return { detecter };

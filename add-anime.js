@@ -171,9 +171,9 @@ function resetAutoFill(data = {}){
   saisonsHint(null);
 }
 
-function saisonsHint(summary, sourceName){
+function saisonsHint(summary, sourceName, force = false){
   const el = $('saisons-hint');
-  if(!summary || (summary.seasons.length < 2 && !summary.films && !summary.episodesIncomplete && !summary.truncated)){
+  if(!summary || (!force && summary.seasons.length < 2 && !summary.films && !summary.episodesIncomplete && !summary.truncated)){
     el.replaceChildren();
     el.classList.add('is-hidden');
     return;
@@ -243,7 +243,7 @@ function diffusionHint(text){
   $('diffusion-hint').textContent = text;
   show($('diffusion-hint'), !!text);
 }
-async function prefillDiffusion(malId, token){
+async function prefillDiffusion(malId, token, { proposerVisionnage = false } = {}){
   if(token !== prefillToken) return;
   if($('form-visionnage').value === 'Arrêté'){ diffusionHint(''); return; }
   if(!malId){ diffusionHint('Pas de fiche MyAnimeList : choisis le statut de diffusion à la main.'); return; }
@@ -254,15 +254,87 @@ async function prefillDiffusion(malId, token){
       titre: $('form-titre').value.trim(),
       titreOriginal: $('form-titre-original').value.trim() || null,
       annee: Number($('form-annee').value) || null,
+      saisons: Number($('form-saisons').value) || 1,
+      episodes: Number($('form-episodes').value) || 0,
+      film: Number($('form-film').value) || 0,
       statutVisionnage: $('form-visionnage').value
     };
     const r = await Suites.detecter(anime, { collection: animes, api: AnimeAPI });
     if(token !== prefillToken) return;
     if(r.statut) $('form-statut').value = r.statut;
-    diffusionHint(r.statut === 'Suite à venir' ? `Suite annoncée sur MyAnimeList : ${r.a_venir.map(s => `« ${s.titre} »`).join(', ')}.`
-      : r.statut ? '' : `Statut de diffusion à choisir à la main : ${r.raison}`);
+    const lignes = [r.statut === 'Suite à venir' ? `Suite annoncée : ${r.a_venir.map(s => `« ${s.titre} »`).join(', ')}.`
+      : r.statut ? '' : `Statut de diffusion à choisir à la main : ${r.raison}`];
+    // Bouton « Rechercher les saisons et suites » : saison sortie mais pas dans la fiche → « En cours »
+    if(proposerVisionnage && r.visionnage === 'En Visionnage'){
+      $('form-visionnage').value = 'En Visionnage';
+      lignes.push(`Pas encore vu : ${r.non_vues.map(t => `« ${t} »`).join(', ')} → visionnage passé en « En cours » (à enregistrer).`);
+    } else if(proposerVisionnage && r.visionnage_doute) lignes.push(`Visionnage : ${r.visionnage_doute}`);
+    if(r.source === 'AniList') lignes.push('(MyAnimeList ne répond pas : données d\'AniList.)');
+    diffusionHint(lignes.filter(Boolean).join(' '));
   } catch(err){
     if(token === prefillToken) diffusionHint(`MyAnimeList ne répond pas (${err.message}) : choisis le statut de diffusion à la main.`);
+  }
+}
+
+/*
+  Bouton « Rechercher les saisons et suites » (ajout ou modification) :
+  relit la fiche sur MyAnimeList (AniList en secours), liste saisons,
+  films et suites, met à jour le statut de diffusion et, si une saison
+  est sortie mais pas dans ta fiche, passe le visionnage en « En cours ».
+  Les nombres (saisons, épisodes, films) ne changent que si tu cliques
+  « Utiliser ces nombres ». Rien n'est enregistré avant « Enregistrer ».
+*/
+function seasonsStatus(text){
+  const p = document.createElement('p');
+  p.textContent = text;
+  $('saisons-hint').replaceChildren(p);
+  $('saisons-hint').classList.remove('is-hidden');
+}
+async function refreshSeasons(){
+  const token = ++prefillToken;
+  const btn = $('form-seasons-btn');
+  btn.disabled = true;
+  seasonsStatus('Recherche des saisons et suites…');
+  try{
+    let entry = null;
+    if(pendingMalId) entry = await AnimeAPI.getMal(pendingMalId);
+    else {
+      const voulus = new Set([$('form-titre').value, $('form-titre-original').value].map(titleKey).filter(Boolean));
+      const { items } = await AnimeAPI.search($('form-titre-original').value.trim() || $('form-titre').value.trim(), 10);
+      const annee = Number($('form-annee').value) || null;
+      const exacts = items.filter(i => [i.title, i.titleEnglish, i.titleRomaji, ...(i.altTitles || [])].some(t => voulus.has(titleKey(t))));
+      const proches = annee ? exacts.filter(i => i.year && Math.abs(i.year - annee) <= 1) : exacts;
+      entry = proches.length === 1 ? proches[0] : null;
+    }
+    if(token !== prefillToken) return;
+    if(!entry){ seasonsStatus('Pas de correspondance sûre sur MyAnimeList : choisis l\'anime avec « ← Retour à la recherche ».'); return; }
+    const sourceName = SOURCE_LABEL[entry.source] || 'MyAnimeList';
+    const full = await AnimeAPI.franchise(entry);
+    const f = full.core || full;
+    if(token !== prefillToken) return;
+    pendingMalId = entry.malId || pendingMalId;
+    saisonsHint(f, sourceName, true);
+    const apply = document.createElement('div');
+    apply.className = 'apply-row';
+    const txt = document.createElement('span');
+    txt.textContent = `${sourceName} : ${f.saisons} saison${f.saisons > 1 ? 's' : ''}, ${f.episodes}${f.episodesIncomplete ? '+' : ''} ép., ${f.films} film${f.films > 1 ? 's' : ''} — ta fiche : ${$('form-saisons').value || 1} saison(s), ${$('form-episodes').value || 0} ép., ${$('form-film').value || 0} film(s).`;
+    const use = document.createElement('button');
+    use.type = 'button';
+    use.className = 'link-btn';
+    use.textContent = 'Utiliser ces nombres';
+    use.addEventListener('click', () => {
+      autoSet('form-saisons', f.saisons, { force: true });
+      autoSet('form-episodes', f.episodes || '', { force: true });
+      // Films : jamais diminués (tes films récapitulatifs restent comptés).
+      if(f.films > (Number($('form-film').value) || 0)) autoSet('form-film', f.films, { force: true });
+    });
+    apply.append(txt, use);
+    $('saisons-hint').append(apply);
+    await prefillDiffusion(pendingMalId, token, { proposerVisionnage: true });
+  } catch(err){
+    if(token === prefillToken) seasonsStatus(`MyAnimeList et AniList ne répondent pas (${err.message}) : réessaie plus tard.`);
+  } finally {
+    btn.disabled = false;
   }
 }
 
@@ -626,6 +698,7 @@ async function addToWatchlist(titre, coverImage, statut, otherTitles = []){
    ============================================================ */
 $('add-anime-btn').addEventListener('click', openAddModal);
 $('mal-search-btn').addEventListener('click', searchMAL);
+$('form-seasons-btn').addEventListener('click', refreshSeasons);
 $('mal-search-input').addEventListener('keydown', (ev) => { if(ev.key === 'Enter') searchMAL(); });
 $('manual-entry-btn').addEventListener('click', startManualEntry);
 $('back-link-btn').addEventListener('click', backToSearch);

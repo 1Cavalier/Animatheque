@@ -419,12 +419,57 @@ const AnimeAPI = (() => {
     };
   }
 
-  // MyAnimeList uniquement (détection des suites, suites.js) : pas de secours AniList.
-  const getMal = malId => getFullCached('jikan', malId);
-  const searchMal = (q, limit = 10) => searchJikan(q, limit);
+  /*
+    Fiche MyAnimeList par son identifiant (détection des suites, suites.js).
+    Jikan d'abord ; s'il ne répond pas, AniList, qui recopie les fiches et
+    les liens « suite » de MyAnimeList et garde leurs identifiants MAL.
+    Les liens sont exprimés en identifiants MAL (ou « al:N » pour une fiche
+    AniList sans équivalent MAL). Après une panne de Jikan, on passe
+    directement par AniList pendant 5 minutes.
+  */
+  let jikanDownUntil = 0;
+  const jikanUnreachable = err => /injoignable|délai|HTTP 5\d\d|HTTP 429/.test(err.message);
+  const AL_BY_MAL = `query($idMal:Int,$id:Int){ Media(idMal:$idMal, id:$id, type:ANIME){ ${AL_FIELDS}
+    relations { edges { relationType node { id idMal type } } } } }`;
+  async function malFromAniList(key){
+    const al = String(key).startsWith('al:');
+    const data = await anilistPost(AL_BY_MAL, al ? { id: Number(String(key).slice(3)) } : { idMal: Number(key) });
+    const m = data.Media;
+    if(!m) throw new Error(`fiche ${key} absente d'AniList`);
+    const e = fromAniList({ ...m, relations: null });
+    e.malId = m.idMal || null;
+    e.rawStatus = m.status || '';
+    e.links = (m.relations?.edges || []).filter(x => x.node?.type === 'ANIME').map(x => ({
+      relation: x.relationType === 'SEQUEL' ? 'Sequel' : x.relationType === 'PREQUEL' ? 'Prequel' : x.relationType,
+      id: x.node.idMal || `al:${x.node.id}`
+    }));
+    return e;
+  }
+  const malCache = new Map();
+  function getMal(key){
+    if(!malCache.has(key)){
+      const p = (async () => {
+        if(!String(key).startsWith('al:') && Date.now() > jikanDownUntil){
+          try{ return await fullJikan(key); }
+          catch(err){ if(!jikanUnreachable(err)) throw err; jikanDownUntil = Date.now() + 5 * 60e3; }
+        }
+        return malFromAniList(key);
+      })();
+      malCache.set(key, p);
+      p.catch(() => malCache.delete(key));
+    }
+    return malCache.get(key);
+  }
+  async function searchMal(q, limit = 10){
+    if(Date.now() > jikanDownUntil){
+      try{ return await searchJikan(q, limit); }
+      catch(err){ if(!jikanUnreachable(err)) throw err; jikanDownUntil = Date.now() + 5 * 60e3; }
+    }
+    return searchAniList(q, limit);
+  }
 
   function configure(opts){ Object.assign(cfg, opts); }
-  function clearCache(){ fullCache.clear(); }
+  function clearCache(){ fullCache.clear(); malCache.clear(); }
 
   return { search, franchise, summarize, getMal, searchMal, configure, clearCache, isPart, isContinuation, sameSeries, rootKey, get lastSource(){ return lastSource; } };
 })();
