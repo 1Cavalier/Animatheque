@@ -21,10 +21,12 @@ jobs:
         with:
           node-version: 20
       - name: Détection (rapport seul)
-        run: node tools/detect-suites.js || true
-      - name: Recommit du rapport
         run: |
           mkdir -p data/suites
+          node tools/detect-suites.js 2>&1 | tee data/suites/journal.txt || true
+          # relance
+      - name: Recommit du rapport
+        run: |
           cp suites-rapport.json suites-rapport.md suites-changements.sql suites-progress.json data/suites/ 2>/dev/null || true
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
