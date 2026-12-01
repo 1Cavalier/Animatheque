@@ -16,7 +16,6 @@
 <script src="config.js" defer></script>
 <script src="vendor/supabase.js" defer></script>
 <script src="db.js" defer></script>
-<script src="verification.js" defer></script>
 <script src="app.js" defer></script>
 <script src="anime-sources.js" defer></script>
 <script src="add-anime.js" defer></script>
@@ -70,19 +69,6 @@
       <button type="button" class="chip-toggle" id="fav-toggle" aria-pressed="false"><span aria-hidden="true">♥</span> Coups de cœur</button>
     </div>
 
-    <!-- Vérification (mode admin) : toujours visible, sans ouvrir « Filtres » -->
-    <div class="toolbar-group verif-bar admin-only" id="verif-bar">
-      <div class="segmented" id="verif-seg" role="radiogroup" aria-label="Vérification">
-        <button type="button" class="seg active" data-value="tous">Toutes</button>
-        <button type="button" class="seg" data-value="travail" title="Problèmes + À vérifier + À confirmer">Reste à faire</button>
-        <button type="button" class="seg seg-probleme" data-value="probleme" title="Gros écart : épisodes ou année faux, mauvais anime, introuvable"><i>!</i> Problèmes</button>
-        <button type="button" class="seg seg-a_verifier" data-value="a_verifier" title="Petit écart, correspondance incertaine, saisons, diffusion en cours"><i>?</i> À vérifier</button>
-        <button type="button" class="seg seg-a_confirmer" data-value="a_confirmer" title="Aucun écart trouvé : il reste à valider"><i>•</i> À confirmer</button>
-        <button type="button" class="seg seg-valide" data-value="valide" title="Validées par toi">✓ Validées</button>
-      </div>
-      <button type="button" class="chip-toggle" id="suite-toggle" aria-pressed="false" title="Une suite est annoncée mais pas encore sortie (fiches « Arrêté » exclues)">Suite annoncée <span class="seg-count" id="suite-count"></span></button>
-    </div>
-
     <div class="toolbar-group toolbar-group--right">
       <select id="sort" class="select" aria-label="Trier">
         <option value="id">Ordre de visionnage</option>
@@ -93,7 +79,6 @@
         <option value="annee-desc">Année (récent → ancien)</option>
         <option value="annee-asc">Année (ancien → récent)</option>
         <option value="studio">Par studio</option>
-        <option value="verif" class="admin-option" disabled hidden>Vérification (problèmes d'abord)</option>
       </select>
 
       <div class="segmented segmented--icons" id="view-switch" role="radiogroup" aria-label="Affichage">
@@ -147,20 +132,6 @@
           <option value="Abandonné">Abandonné</option>
           <option value="Inconnu">Inconnu</option>
           <option value="suite">Étiquette « Suite annoncée »</option>
-        </select>
-      </div>
-
-      <div class="filt-block admin-only">
-        <span class="filt-label">Vérification</span>
-        <select id="filter-verif" class="select">
-          <option value="tous">Toutes les fiches</option>
-          <option value="travail">Reste à faire (3 groupes)</option>
-          <option value="probleme">! Problème</option>
-          <option value="a_verifier">? À vérifier</option>
-          <option value="a_confirmer">• À confirmer</option>
-          <option value="valide">Validé</option>
-          <option value="non_verifie">Non vérifié</option>
-          <option value="arrete">Arrêté (hors vérification)</option>
         </select>
       </div>
 
@@ -224,13 +195,6 @@
   </div>
 
   <p class="count"><b id="count">0</b> <span id="count-label">anime</span></p>
-  <div class="select-bar admin-only is-hidden" id="select-bar" role="region" aria-label="Validation en lot">
-    <span id="select-count">0 sélectionnée</span>
-    <button type="button" class="link-btn" id="select-all-btn">Tout cocher (À confirmer affichés)</button>
-    <button type="button" class="link-btn" id="select-none-btn">Tout décocher</button>
-    <span class="spacer"></span>
-    <button type="button" class="btn btn-primary btn-sm" id="select-validate-btn">Valider la sélection</button>
-  </div>
 
   <div class="grid" id="grid" data-view="compact">
     <div class="empty">Chargement de la collection…</div>
@@ -490,25 +454,9 @@
             </div>
           </div>
           <div class="saisons-hint is-hidden" id="saisons-hint" role="status"></div>
-          <div class="form-verif-ecarts is-hidden" id="form-verif-ecarts"></div>
-          <div class="form-row two-col">
-            <div class="form-row">
-              <label for="form-verif">Vérification</label>
-              <select class="select" id="form-verif">
-                <option value="">Non vérifié</option>
-                <option value="probleme">! Problème</option>
-                <option value="a_verifier">? À vérifier</option>
-                <option value="a_confirmer">• À confirmer</option>
-                <option value="valide">Validé (par moi)</option>
-              </select>
-              <button type="button" class="btn btn-primary btn-sm form-close-alert is-hidden" id="form-close-alert">✓ Enregistrer et valider</button>
-              <p class="form-verif-note is-hidden" id="form-verif-note"></p>
-            </div>
-            <div class="form-row">
-              <span class="label">&nbsp;</span>
-              <div class="checkbox-row">
-                <label><input type="checkbox" id="form-suite"> Suite annoncée (pas encore sortie)</label>
-              </div>
+          <div class="form-row">
+            <div class="checkbox-row">
+              <label><input type="checkbox" id="form-suite"> Suite annoncée (pas encore sortie)</label>
             </div>
           </div>
           <div class="form-row two-col">

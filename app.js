@@ -87,7 +87,6 @@ let favOnly = false;
 let visionnageFilter = 'tous';
 let watchFilter = 'tous';
 const flipped = new Set(); // id des cartes retournées (survit aux rafraîchissements)
-const selected = new Set(); // id des fiches « À confirmer » cochées pour la validation en lot
 
 /* ============================================================
    MODES DE FILTRE NUMÉRIQUE : Plage ou Exact
@@ -108,7 +107,6 @@ function setMode(key, mode, apply = true){
 function resetAdvanced(){
   $('filter-langue').value = 'tous';
   $('filter-statut').value = 'tous';
-  $('filter-verif').value = 'tous';
   $('studio-search').value = '';
   $('theme-search').value = '';
 
@@ -184,62 +182,11 @@ const rowCache = new Map();
 const e = escapeHtml;
 const VISIONNAGE_LABEL = { 'Terminé': 'Terminé', 'En Visionnage': 'En cours', 'Arrêté': 'Arrêté' };
 const DIFFUSION_LABEL = { 'Terminé': 'Terminé', 'En Cours': 'En cours', 'Suite à venir': 'Suite à venir', 'Abandonné': 'Abandonné', 'Inconnu': 'Inconnu' };
-const GROUPS = Verification.GROUPS;
-const isWorkGroup = g => Verification.WORK_GROUPS.includes(g);
-const dateFr = iso => iso ? new Date(iso).toLocaleDateString('fr-FR') : '';
-
-// Pastille de vérification (mode admin) : seulement pour les 3 groupes de
-// travail. Une fiche validée ou « Arrêté » n'a pas de pastille.
-function verifBadge(a){
-  const g = Verification.group(a);
-  if(!isWorkGroup(g)) return '';
-  const tip = GROUPS[g].label + (a.verifDetails?.ecarts?.length ? ' — ' + a.verifDetails.ecarts.join(' ') : '');
-  return `<span class="verif-badge verif-${g} admin-only" title="${e(tip)}" aria-label="${e(GROUPS[g].label)}">${GROUPS[g].icon}</span>`;
-}
-
-// Case à cocher pour la validation en lot (fiches « À confirmer »).
-function selectBtn(a){
-  // Cochable dans les trois groupes de travail (Problème, À vérifier, À confirmer).
-  if(!isWorkGroup(Verification.group(a))) return '';
-  return `<button type="button" class="sel-btn admin-only" aria-pressed="${selected.has(a.id)}" title="Cocher pour « Valider la sélection »" aria-label="Sélectionner"></button>`;
-}
 
 function suiteTag(a){
   // « Arrêté » : plus de suivi des suites. « Suite à venir » le dit déjà.
-  if(!a.suiteAnnoncee || Verification.isExcluded(a) || a.statutDiffusion === 'Suite à venir') return '';
+  if(!a.suiteAnnoncee || a.statutVisionnage === 'Arrêté' || a.statutDiffusion === 'Suite à venir') return '';
   return '<span class="tag st-suite" title="Une suite est annoncée mais pas encore sortie">Suite annoncée</span>';
-}
-
-// Bloc "Vérification" du verso (admin) : ce qui a été comparé, les écarts,
-// et le bouton « Valider » / « Pris en compte / Clore ».
-function verifBlockHtml(a){
-  const g = Verification.group(a);
-  const d = a.verifDetails;
-  if(g === 'arrete' || (g === 'non_verifie' && !d)) return '';
-  const nbFiches = d?.nb_fiches ?? d?.saisons;
-  const src = d?.source
-    ? `${e(d.source)}${d.titre_source ? ` : « ${e(d.titre_source)} »` : ''} — ${d.nb_fiches !== undefined ? `${e(d.saisons)} saison${d.saisons > 1 ? 's' : ''} (${e(nbFiches)} fiche${nbFiches > 1 ? 's' : ''})` : `${e(nbFiches)} fiche${nbFiches > 1 ? 's' : ''}`}, ${e(d.episodes)} ép.${d.films ? `, ${e(d.films)} film${d.films > 1 ? 's' : ''}` : ''}`
-    : (d ? 'Non trouvé sur MyAnimeList ni AniList' : '');
-  let items = [], action = '', head;
-  if(g === 'valide'){
-    const c = a.verifCloture;
-    head = `<b>Validé${c?.date ? ` le ${e(dateFr(c.date))}` : ''}</b>`;
-    if(c?.ecarts?.length) items = c.ecarts.map(x => `<li class="verif-modif">${e(x)}</li>`);
-  } else {
-    head = isWorkGroup(g) ? `<span class="verif-badge verif-${g}">${GROUPS[g].icon}</span><b>${e(GROUPS[g].label)}</b>` : '<b>Non vérifié</b>';
-    items = [...(d?.ecarts || []).map(x => `<li>${e(x)}</li>`),
-      ...(d?.notes || []).map(x => `<li class="verif-note">${e(x)}</li>`),
-      ...(d?.hors_franchise || []).map(x => `<li class="verif-modif">Non compté : ${e(x)}</li>`),
-      ...(d?.modifs || []).map(x => `<li class="verif-modif">${e(x)}</li>`)];
-    if(isWorkGroup(g)) action = `<button type="button" class="link-btn qe-full" title="Ouvrir le formulaire pour corriger, puis « Enregistrer et valider »">Corriger…</button>`
-      + `<button type="button" class="btn btn-sm verif-validate verif-validate--${g}">${g === 'a_confirmer' ? '✓ Valider' : 'Pris en compte / Clore'}</button>`;
-  }
-  return `
-    <div class="verif-block admin-only verif-${g}">
-      <div class="verif-head">${head} <span>${e(src)}</span></div>
-      ${items.length ? `<ul>${g === 'valide' ? '<li class="verif-modif verif-label">Écarts constatés à la clôture :</li>' : ''}${items.join('')}</ul>` : ''}
-      ${action ? `<div class="verif-actions">${action}</div>` : ''}
-    </div>`;
 }
 
 function coverImgHtml(url, extraClass = ''){
@@ -296,7 +243,6 @@ function panelViewHtml(a){
       <dt>Langue</dt><dd>${langTags(a)}</dd>
       ${a.themes.length ? `<dt class="themes-row">Thèmes</dt><dd class="themes-row wrap">${e(a.themes.join(', '))}</dd>` : ''}
     </dl>
-    ${verifBlockHtml(a)}
     <div class="panel-foot">
       <div class="score">${e(a.note)}<small>/10</small></div>
       ${a.favori ? '<span class="score-heart" title="Coup de cœur">♥</span>' : ''}
@@ -371,7 +317,7 @@ function buildCard(a){
       <div class="face front">
         ${coverImgHtml(a.coverImage)}
         <div class="front-top">
-          <span class="front-badges">${selectBtn(a)}<span class="pill"><span class="star">★</span>${e(a.note)}</span>${verifBadge(a)}</span>
+          <span class="pill"><span class="star">★</span>${e(a.note)}</span>
           ${heartBtn(a)}
         </div>
         <div class="front-info">
@@ -405,7 +351,7 @@ function buildRow(a){
     <div class="list-cell num col-year">${e(a.annee ?? '—')}</div>
     <div class="list-cell num col-eps">${e(a.episodes)} ép.</div>
     <div class="list-cell col-status">${statusTag(a.statutVisionnage, VISIONNAGE_LABEL)}</div>
-    <div class="list-score">${selectBtn(a)}${verifBadge(a)}${e(a.note)}<small>/10</small></div>
+    <div class="list-score">${e(a.note)}<small>/10</small></div>
     ${heartBtn(a)}
   `;
   return row;
@@ -426,9 +372,6 @@ function placeItem(frag, a, used){
   if(used.has(el)) el = el.cloneNode(true);
   used.add(el);
   if(el.classList.contains('card')) el.classList.toggle('is-flipped', flipped.has(a.id));
-  el.classList.toggle('is-selected', selected.has(a.id));
-  const sel = el.querySelector('.sel-btn');
-  if(sel) sel.setAttribute('aria-pressed', String(selected.has(a.id)));
   frag.appendChild(el);
 }
 
@@ -479,7 +422,6 @@ function countAdvancedFilters(){
   let n = 0;
   if($('filter-langue').value !== 'tous') n++;
   if($('filter-statut').value !== 'tous') n++;
-  if($('filter-verif').value !== 'tous') n++;
   if($('studio-search').value.trim()) n++;
   if($('theme-search').value.trim()) n++;
   n += NUMERIC_KEYS.filter(k => numericFilter(k)).length;
@@ -491,7 +433,6 @@ function applyFilters(){
   const words = norm($('search').value.trim()).split(/\s+/).filter(Boolean);
   const langue = $('filter-langue').value;
   const statut = $('filter-statut').value;
-  const verif = $('filter-verif').value;
   const sort = $('sort').value;
   const studioQuery = norm($('studio-search').value.trim());
   const themeQuery = norm($('theme-search').value.trim());
@@ -502,10 +443,8 @@ function applyFilters(){
     if(favOnly && !a.favori) return false;
     if(visionnageFilter !== 'tous' && a.statutVisionnage !== visionnageFilter) return false;
     if(langue !== 'tous' && !a.langues.includes(langue)) return false;
-    if(statut === 'suite'){ if(!a.suiteAnnoncee || Verification.isExcluded(a)) return false; }
+    if(statut === 'suite'){ if(!a.suiteAnnoncee || a.statutVisionnage === 'Arrêté') return false; }
     else if(statut !== 'tous' && a.statutDiffusion !== statut) return false;
-    if(verif === 'travail'){ if(!isWorkGroup(Verification.group(a))) return false; }
-    else if(verif !== 'tous' && Verification.group(a) !== verif) return false;
     if(studioQuery && !a.studios.some(s => norm(s).includes(studioQuery))) return false;
     if(themeQuery && !a.themes.some(t => norm(t).includes(themeQuery))) return false;
     if(checkedGenres.length && !a.genres.some(g => checkedGenres.includes(g))) return false;
@@ -534,11 +473,6 @@ function applyFilters(){
     renderGrouped(frag, used, [...withYear, ...withoutYear], a => a.annee ?? null, v => v === null ? 'Année inconnue' : `${v}`);
   } else if(sort === 'studio'){
     renderGroupedByStudio(frag, used, list);
-  } else if(sort === 'verif' && isAdmin){
-    // Problème, puis À vérifier, puis À confirmer (puis le reste).
-    const order = a => GROUPS[Verification.group(a)].order;
-    list.sort((a, b) => order(a) - order(b) || a.id - b.id);
-    renderGrouped(frag, used, list, a => Verification.group(a), g => GROUPS[g].label);
   } else {
     if(sort === 'titre') list.sort((a, b) => sortFr(a.titre, b.titre));
     else if(sort === 'id-desc') list.sort((a, b) => b.id - a.id);
@@ -552,9 +486,6 @@ function applyFilters(){
   $('count-label').textContent = list.length === animes.length
     ? 'anime dans la collection'
     : `anime affiché${list.length > 1 ? 's' : ''} sur ${animes.length}`;
-
-  updateSelectBar(list);
-  syncVerifBar();
 
   const nAdv = countAdvancedFilters();
   $('filters-count').textContent = nAdv;
@@ -620,14 +551,6 @@ function activateItem(el){
 document.addEventListener('click', (ev) => {
   const t = ev.target;
 
-  // Case de sélection (validation en lot)
-  const sel = t.closest('.sel-btn');
-  if(sel){
-    const host = sel.closest('[data-id]');
-    if(host){ ev.stopPropagation(); toggleSelected(Number(host.dataset.id)); }
-    return;
-  }
-
   // Cœur sur le recto ou la ligne de liste
   const heart = t.closest('.heart-btn');
   if(heart){
@@ -683,7 +606,6 @@ function handlePanelClick(panel, t){
   const btn = t.closest('button');
   if(!btn) return panel.dataset.editing === '1';
 
-  if(btn.classList.contains('verif-validate')){ validateAnimes([id]); return true; }
   if(btn.classList.contains('qe-open')){ openQuickEdit(panel, a); return true; }
   if(btn.classList.contains('qe-cancel')){ closeQuickEdit(panel, a); return true; }
   if(btn.classList.contains('qe-save')){ saveQuickEdit(panel, a); return true; }
@@ -782,32 +704,7 @@ function refreshAll(){
   renderFooterStats();
 }
 
-// Compteur par groupe (mode admin) : « 12 problèmes · 48 à vérifier · 210 à confirmer ».
-// Un clic sur un groupe applique le filtre correspondant.
-function updateVerifCounts(){
-  const n = { tous: animes.length };
-  animes.forEach(a => {
-    const g = Verification.group(a);
-    n[g] = (n[g] || 0) + 1;
-    if(isWorkGroup(g)) n.travail = (n.travail || 0) + 1;
-  });
-  document.querySelectorAll('#verif-seg .seg').forEach(seg => {
-    let c = seg.querySelector('.seg-count');
-    if(!c){ c = document.createElement('span'); c.className = 'seg-count'; seg.appendChild(c); }
-    c.textContent = n[seg.dataset.value] || 0;
-  });
-  $('suite-count').textContent = animes.filter(a => a.suiteAnnoncee && !Verification.isExcluded(a)).length;
-}
-
-// La barre « Vérification » et le menu des filtres avancés restent synchronisés.
-function syncVerifBar(){
-  const v = $('filter-verif').value;
-  document.querySelectorAll('#verif-seg .seg').forEach(s => s.classList.toggle('active', s.dataset.value === v));
-  $('suite-toggle').setAttribute('aria-pressed', String($('filter-statut').value === 'suite'));
-}
-
 function updateCounts(){
-  updateVerifCounts();
   $('tab-count-collection').textContent = animes.length;
   $('tab-count-watchlist').textContent = watchlist.length;
   const byVis = { tous: animes.length };
@@ -862,61 +759,6 @@ async function deleteAnime(id){
     reportError('Suppression impossible', err);
     return false;
   }
-}
-
-/* ============================================================
-   VALIDATION : « Valider », « Pris en compte / Clore », validation en lot
-   Les trois font la même chose : la fiche passe en « Validé », avec la
-   date et les écarts constatés à ce moment-là (colonne verif_cloture).
-   ============================================================ */
-async function validateAnimes(ids){
-  if(!isAdmin || !ids.length) return;
-  const todo = ids.map(animeById).filter(a => a && isWorkGroup(Verification.group(a)));
-  let done = 0;
-  const errors = [];
-  // Par paquets de 8 pour ne pas surcharger la base.
-  for(let i = 0; i < todo.length; i += 8){
-    await Promise.all(todo.slice(i, i + 8).map(async a => {
-      try{
-        replaceAnime(await DB.patchAnime(a.id, Verification.closePatch(a)));
-        selected.delete(a.id);
-        done++;
-      } catch(err){ errors.push(err); }
-    }));
-  }
-  refreshAll();
-  todo.forEach(a => refreshDetail(a.id));
-  if(errors.length) reportError(`${done} fiche${done > 1 ? 's' : ''} validée${done > 1 ? 's' : ''}, ${errors.length} en échec`, errors[0]);
-  else showBanner(done === 1 ? `« ${todo[0].titre} » validé.` : `${done} fiches validées.`, 'success', 3000);
-}
-
-function toggleSelected(id){
-  if(selected.has(id)) selected.delete(id); else selected.add(id);
-  document.querySelectorAll(`#grid [data-id="${id}"]`).forEach(el => {
-    el.classList.toggle('is-selected', selected.has(id));
-    const b = el.querySelector('.sel-btn');
-    if(b) b.setAttribute('aria-pressed', String(selected.has(id)));
-  });
-  updateSelectBar();
-}
-
-// Barre « Valider la sélection » : visible dès qu'une fiche est cochée,
-// ou quand le filtre « À confirmer » est actif.
-let lastVisible = [];
-function updateSelectBar(visible = lastVisible){
-  lastVisible = visible;
-  // Une fiche validée (ou passée « Arrêté ») sort de la sélection.
-  [...selected].forEach(id => { const a = animeById(id); if(!a || !isWorkGroup(Verification.group(a))) selected.delete(id); });
-  const n = selected.size;
-  $('select-count').textContent = `${n} sélectionnée${n > 1 ? 's' : ''}`;
-  $('select-validate-btn').disabled = n === 0;
-  const f = $('filter-verif').value;
-  show($('select-bar'), isAdmin && (n > 0 || f === 'travail' || isWorkGroup(f)));
-}
-
-function selectAllVisible(){
-  lastVisible.filter(a => Verification.group(a) === 'a_confirmer').forEach(a => selected.add(a.id));
-  applyFilters();
 }
 
 /* ============================================================
@@ -1052,12 +894,6 @@ async function deleteFromWatchlist(id){
 async function applyAuthState(user){
   isAdmin = await DB.isAdmin(user);
   document.body.classList.toggle('is-admin', isAdmin);
-  // Tri « Vérification » : réservé au mode admin.
-  document.querySelectorAll('#sort .admin-option').forEach(o => { o.disabled = !isAdmin; o.hidden = !isAdmin; });
-  if(isAdmin && prefs.sort === 'verif') $('sort').value = 'verif';
-  if(!isAdmin && $('sort').value === 'verif') $('sort').value = 'id';
-  if(!isAdmin) selected.clear();
-  applyFilters();
   const btn = $('auth-btn');
   btn.textContent = user ? 'Se déconnecter' : 'Connexion';
   btn.title = user ? `Connecté : ${user.email}` : '';
@@ -1338,7 +1174,7 @@ function renderRankList(containerId, sorted, valueFn){
 const applyFiltersDebounced = debounce(applyFilters, 120);
 
 ['search', 'studio-search', 'theme-search'].forEach(id => $(id).addEventListener('input', applyFiltersDebounced));
-['filter-langue', 'filter-statut', 'filter-verif'].forEach(id => $(id).addEventListener('change', applyFilters));
+['filter-langue', 'filter-statut'].forEach(id => $(id).addEventListener('change', applyFilters));
 $('sort').addEventListener('change', () => { savePref('sort', $('sort').value); applyFilters(); });
 NUMERIC_KEYS.forEach(key => ['min', 'max', 'exact'].forEach(suffix => {
   $(`${key}-${suffix}`).addEventListener('input', applyFiltersDebounced);
@@ -1372,19 +1208,6 @@ $('filters-btn').addEventListener('click', () => {
 });
 
 $('reset-btn').addEventListener('click', resetAdvanced);
-$('verif-seg').addEventListener('click', (ev) => {
-  const b = ev.target.closest('.seg');
-  if(!b) return;
-  $('filter-verif').value = b.dataset.value;
-  applyFilters();
-});
-$('suite-toggle').addEventListener('click', () => {
-  $('filter-statut').value = $('filter-statut').value === 'suite' ? 'tous' : 'suite';
-  applyFilters();
-});
-$('select-all-btn').addEventListener('click', selectAllVisible);
-$('select-none-btn').addEventListener('click', () => { selected.clear(); applyFilters(); });
-$('select-validate-btn').addEventListener('click', () => validateAnimes([...selected]));
 $('random-anime-btn').addEventListener('click', () => pickRandom('#grid .card, #grid .list-row'));
 $('random-watchlist-btn').addEventListener('click', () => pickRandom('#watchlist-grid .watch-card'));
 $('export-btn').addEventListener('click', exportData);

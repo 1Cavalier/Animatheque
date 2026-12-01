@@ -50,10 +50,6 @@ const DB = (() => {
       favori: !!r.favori,
       coverImage: r.cover_image ?? null,
       malId: r.mal_id ?? null,
-      verifStatut: r.verif_statut ?? null,
-      verifDetails: r.verif_details ?? null,
-      verifAt: r.verif_at ?? null,
-      verifCloture: r.verif_cloture ?? null,
       suiteAnnoncee: !!r.suite_annoncee
     };
   }
@@ -76,10 +72,6 @@ const DB = (() => {
       favori: !!a.favori,
       cover_image: a.coverImage ?? null,
       mal_id: a.malId ?? null,
-      verif_statut: a.verifStatut ?? null,
-      verif_details: a.verifDetails ?? null,
-      verif_at: a.verifAt ?? null,
-      verif_cloture: a.verifCloture ?? null,
       suite_annoncee: !!a.suiteAnnoncee
     };
   }

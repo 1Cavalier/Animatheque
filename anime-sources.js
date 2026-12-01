@@ -17,8 +17,8 @@ const AnimeAPI = (() => {
   const ANILIST = 'https://graphql.anilist.co';
   const TIMEOUT_MS = 10000;
   const MAX_ENTRIES = 25; // garde-fou : jamais plus de 25 fiches par franchise
-  // Réglages modifiables (le script de vérification en masse ralentit le
-  // rythme et insiste davantage en cas d'erreur).
+  // Réglages modifiables (un script qui parcourt toute la collection peut
+  // ralentir le rythme et insister davantage en cas d'erreur).
   const cfg = { jikanGapMs: 400, anilistGapMs: 700, retries: 1 };
 
   const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -266,8 +266,7 @@ const AnimeAPI = (() => {
 
     // Périmètre « même série » : on ne traverse pas une fiche dont le titre
     // principal change (Fate/Zero → Fate/stay night, Dragon Ball → Dragon
-    // Ball Z…). Le périmètre complet reste disponible : la vérification
-    // choisit celui qui correspond à ta fiche (voir Verification.pickScope).
+    // Ball Z…). Le périmètre complet reste disponible (summary sans .core).
     const start = seen.get(startId);
     const core = new Map([[startId, start]]);
     const coreQueue = [start];
@@ -437,75 +436,8 @@ const AnimeAPI = (() => {
     };
   }
 
-  /*
-    Compare une fiche de la collection à ce qui a été trouvé.
-    Renvoie { statut: 'probleme' | 'a_verifier' | 'a_confirmer', ecarts: [...], notes: [...] }
-    - probleme    : épisodes ou année clairement différents
-    - a_verifier  : petit écart, saisons qui ne collent pas, diffusion en
-                    cours, correspondance incertaine
-    - a_confirmer : aucun écart (ou seulement des écarts expliqués par les
-                    règles, ex. « Part 2 » rattachée) → reste à valider à la main
-    `notes` = écarts expliqués (affichés pour info, ils ne comptent pas).
-    « Validé » n'est jamais donné par l'automate : seul un clic le donne.
-  */
-  function assess(anime, f, { uncertain = false } = {}){
-    const probleme = [], check = [], notes = [];
-    if(uncertain) check.push('Correspondance incertaine : vérifie que c\'est le bon anime.');
-    if(f.seasons.length === 0 && f.movies.length) {
-      // film seul : on ne compare que l'année
-    } else {
-      const E = f.episodes, e = anime.episodes || 0;
-      const diff = Math.abs(e - E);
-      const enCours = f.statutDiffusion === 'En Cours';
-      if(f.episodesIncomplete || enCours){
-        if(!f.episodesIncomplete && e > E + 30 && E > 0) probleme.push(`Épisodes : ${e} en base, ${E} sortis d'après la source.`);
-        else if(diff) check.push(`Épisodes : ${e} en base, ${E}${f.episodesIncomplete ? '+' : ''} d'après la source (diffusion en cours).`);
-        else check.push('Diffusion en cours : le nombre d\'épisodes va encore évoluer.');
-      } else if(E > 0 && diff > Math.max(2, Math.round(E * 0.1))){
-        probleme.push(`Épisodes : ${e} en base, ${E} d'après la source.`);
-      } else if(diff){
-        check.push(`Épisodes : ${e} en base, ${E} d'après la source.`);
-      }
-      const s = anime.saisons || 1;
-      const partTitles = f.parts.map(p => `« ${p.title} »`).join(', ');
-      if(s !== f.saisons){
-        // Écart expliqué uniquement par des « Part X » comptées comme saisons :
-        // pas d'alerte, la vérification corrige le nombre de saisons.
-        if(f.parts.length && s > f.saisons && s <= f.seasons.length) notes.push(`Saisons : ${s} en base, ${f.saisons} avec la règle « Part X » — ${partTitles} ${f.parts.length > 1 ? 'peuvent être rattachées' : 'peut être rattachée'} à la saison précédente.`);
-        else if(f.seasons.length > 1) check.push(`Saisons : ${s} en base, ${f.saisons} d'après la source (${f.seasons.length} fiches${f.parts.length ? `, dont ${f.parts.length} « Part X » rattachée${f.parts.length > 1 ? 's' : ''}` : ''}).`);
-        else check.push(`Saisons : ${s} en base, 1 seule fiche sur la source${(f.episodes || 0) > 30 ? ' (longue série : peut-être découpée en saisons à la diffusion)' : ''}.`);
-      } else if(f.parts.length){
-        notes.push(`${partTitles} : même saison que la précédente (épisodes additionnés).`);
-      }
-    }
-    if(anime.annee && f.year && Math.abs(anime.annee - f.year) > 1) probleme.push(`Année : ${anime.annee} en base, ${f.year} d'après la source.`);
-    const films = anime.film || 0;
-    const filmsCommeEpisodes = f.seasons.length === 0 && (anime.episodes || 0) + films >= f.films;
-    if(f.films > films && !filmsCommeEpisodes) check.push(`Films : ${films} en base, ${f.films} trouvé(s) dans la suite de la série.`);
-    else if(f.films > films) notes.push(`${f.films} film${f.films > 1 ? 's' : ''} compté${f.films > 1 ? 's' : ''} comme épisode${f.films > 1 ? 's' : ''} dans ta fiche.`);
-    if(f.truncated) check.push('Franchise très longue : seules les 25 premières fiches ont été lues.');
-    // Pas sûr que ce soit le bon anime : on ne conclut pas à un problème.
-    const statut = probleme.length && !uncertain ? 'probleme' : (probleme.length || check.length) ? 'a_verifier' : 'a_confirmer';
-    return { statut, ecarts: [...probleme, ...check], notes };
-  }
-
-  // Résumé compact enregistré en base (colonne verif_details).
-  function details(f, extra = {}){
-    const parts = new Set(f.parts);
-    const brief = e => ({ titre: e.title, annee: e.year, type: e.rawType || e.type, episodes: e.episodes, statut: e.status, mal_id: e.malId, ...(parts.has(e) ? { partie: true } : {}) });
-    return {
-      source: f.base?.source === 'anilist' ? 'AniList' : 'MyAnimeList',
-      saisons: f.saisons, nb_fiches: f.seasons.length, episodes: f.episodes, films: f.films,
-      statut_diffusion: f.statutDiffusion, suite_annoncee: f.suiteAnnoncee,
-      fiches: [...f.seasons, ...f.movies].map(brief),
-      a_venir: f.upcoming.map(e => e.title),
-      hors_franchise: (f.excluded || []).map(e => e.reason ? `${e.title} — ${e.reason}` : e.title),
-      ...extra
-    };
-  }
-
   function configure(opts){ Object.assign(cfg, opts); }
   function clearCache(){ fullCache.clear(); }
 
-  return { search, franchise, summarize, assess, details, configure, clearCache, isPart, isContinuation, sameSeries, rootKey, get lastSource(){ return lastSource; } };
+  return { search, franchise, summarize, configure, clearCache, isPart, isContinuation, sameSeries, rootKey, get lastSource(){ return lastSource; } };
 })();
