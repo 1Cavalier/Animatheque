@@ -52,6 +52,8 @@ for(const r of results){
   rows.push({ id: r.id, s: r.statut, d, m: r.mal_id, sa: r.suite_annoncee, c, o });
 }
 
+// FORMAT=json : seulement les lignes (à lire depuis la base, voir supabase/09).
+if(process.env.FORMAT === 'json'){ console.log(JSON.stringify(rows)); process.exit(0); }
 const q = s => "'" + String(s).replace(/'/g, "''") + "'";
 const chunk = Number(process.env.CHUNK) || rows.length || 1;
 console.log(`-- ${rows.length} fiche(s) à mettre à jour sur ${results.length}`);
