@@ -277,6 +277,8 @@ test('Fiche « Arrêté » : exclue (aucune pastille, aucune recherche)', async 
       assert.ok(t('Naruto', 'Naruto: Shippuuden')); assert.ok(t('Re:Zero kara Hajimeru Isekai Seikatsu', 'Re:Zero kara Hajimeru Isekai Seikatsu 2nd Season'));
       assert.ok(t('Shingeki no Kyojin', 'Shingeki no Kyojin Season 3 Part 2')); assert.ok(t('Sword Art Online', 'Sword Art Online II'));
       assert.ok(t('Haikyuu!!', 'Haikyuu!! Second Season')); assert.ok(t('Bleach', 'Bleach: Sennen Kessen-hen'));
+      assert.ok(t('Kimi to Boku no Saigo no Senjou, Arui wa Sekai ga Hajimaru Seisen', 'Kimi to Boku no Saigo no Senjou, Arui wa Sekai ga Hajimaru Seisen Season III'));
+      assert.ok(t('Gate', 'GATE 2: Jieitai Kano Umi nite, Kaku Tatakaeri'));
       assert.ok(!t('Fate/Zero', 'Fate/stay night: Unlimited Blade Works')); assert.ok(!t('Dragon Ball', 'Dragon Ball Z'));
       assert.ok(!t('Naruto', 'Boruto: Naruto Next Generations')); assert.ok(!t('Bakemonogatari', 'Nisemonogatari'));
     });

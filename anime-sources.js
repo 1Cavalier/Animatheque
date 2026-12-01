@@ -278,12 +278,21 @@ const AnimeAPI = (() => {
         if(l.relation !== 'Sequel' && l.relation !== 'Prequel') continue;
         const next = seen.get(l.id);
         if(!next || core.has(l.id)) continue;
-        if(sameSeries(start, next)){ core.set(l.id, next); coreQueue.push(next); }
+        // Un OVA / spécial n'est jamais compté : on le traverse quel que soit son titre.
+        const transparent = !['TV', 'ONA', 'Movie'].includes(next.type);
+        if(transparent || sameSeries(start, next)){ core.set(l.id, next); coreQueue.push(next); }
         else rootStopped.set(l.id, next);
       }
     }
     if(core.size < seen.size){
       const c = summarize(byDate(core.values()), truncated);
+      // Une suite annoncée reste une suite même si son titre change
+      // (« … Season III », « Gate 2: … ») : on la reprend du périmètre complet.
+      if(!c.suiteAnnoncee && summary.suiteAnnoncee){
+        c.upcoming = summary.upcoming;
+        c.suiteAnnoncee = true;
+        if(c.statutDiffusion === 'Terminé' || c.statutDiffusion === 'Inconnu') c.statutDiffusion = 'Suite à venir';
+      }
       const outside = entries.filter(e => !core.has(source === 'anilist' ? e.alId : e.malId));
       c.excluded = [...stopped, ...outside.map(e => ({ ...e, reason: rootStopped.has(source === 'anilist' ? e.alId : e.malId) ? 'autre série (le titre change)' : 'au-delà d\'une autre série' }))];
       c.start = start;
@@ -302,13 +311,14 @@ const AnimeAPI = (() => {
   */
   const SEASON_MARKS = [
     /\(\s*(?:tv|\d{4})\s*\)/gi,
-    /\b(?:season|saison|series)\s*\d+\b/gi,
+    /\b(?:season|saison|series)\s*(?:\d+|[ivx]+)\b/gi,
     /\b\d+\s*(?:st|nd|rd|th|e|ème)\s+(?:season|saison)\b/gi,
     /\b(?:second|third|fourth|fifth|sixth|final|the final)\s+(?:season|saison|chapters?)\b/gi,
     /\b(?:part|partie|cour)\s*(?:\d+|[ivx]+)\b/gi,
     /\b(?:2nd|3rd|[4-9]th|second|third)\s+(?:cour|part)\b/gi,
     /\s(?:ii|iii|iv|v|vi|vii|viii|ix|x)\b/gi,
-    /\s\d{1,2}\s*$/g
+    /\s\d{1,2}\s*$/g,
+    /\s\d{1,2}(?=\s*[:：])/g
   ];
   function rootKey(title){
     let t = String(title || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
