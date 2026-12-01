@@ -357,6 +357,13 @@ const AnimeAPI = (() => {
     }
     return groups;
   }
+  // « Part X » certaine : le titre affiché dit lui-même « Part 2 », « 2nd Cour »…
+  // (et pas seulement un autre titre ou un « - sous-titre »). Seules ces
+  // parties-là servent à CORRIGER un nombre de saisons ; les autres
+  // expliquent seulement un écart.
+  function isSurePart(e){
+    return PART_PATTERNS.some(re => re.test(e.title || ''));
+  }
 
   /*
     « Sword Art Online: Alicization - War of Underworld » après « Sword Art
@@ -405,6 +412,7 @@ const AnimeAPI = (() => {
       episodes: episodesKnown.reduce((s, e) => s + e.episodes, 0),
       episodesIncomplete: episodesKnown.length < seasons.length,
       saisons: Math.max(seasonGroups.length, 1),
+      saisonsStrictes: Math.max(seasons.length - parts.filter(isSurePart).length, 1),
       films: movies.length,
       // Les « Part X » sont désormais comptées automatiquement : la
       // remarque du formulaire ne sert qu'à montrer ce qui a été rattaché.
@@ -453,7 +461,7 @@ const AnimeAPI = (() => {
       if(s !== f.saisons){
         // Écart expliqué uniquement par des « Part X » comptées comme saisons :
         // pas d'alerte, la vérification corrige le nombre de saisons.
-        if(f.parts.length && s > f.saisons && s <= f.seasons.length) notes.push(`Saisons : ${s} en base, ${f.saisons} d'après la règle « Part X » — ${partTitles} ${f.parts.length > 1 ? 'sont rattachées' : 'est rattachée'} à la saison précédente.`);
+        if(f.parts.length && s > f.saisons && s <= f.seasons.length) notes.push(`Saisons : ${s} en base, ${f.saisons} avec la règle « Part X » — ${partTitles} ${f.parts.length > 1 ? 'peuvent être rattachées' : 'peut être rattachée'} à la saison précédente.`);
         else if(f.seasons.length > 1) check.push(`Saisons : ${s} en base, ${f.saisons} d'après la source (${f.seasons.length} fiches${f.parts.length ? `, dont ${f.parts.length} « Part X » rattachée${f.parts.length > 1 ? 's' : ''}` : ''}).`);
         else check.push(`Saisons : ${s} en base, 1 seule fiche sur la source${(f.episodes || 0) > 30 ? ' (longue série : peut-être découpée en saisons à la diffusion)' : ''}.`);
       } else if(f.parts.length){

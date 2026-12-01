@@ -120,14 +120,20 @@ const Verification = (() => {
     // Plusieurs versions du même titre (remake, film…) : on prend celle dont
     // l'année est la plus proche de la fiche, en préférant les séries TV.
     if(exact.length){
-      const score = i => (a.annee && i.year ? Math.abs(i.year - a.annee) : 50) + ((i.type === 'TV' || i.type === 'ONA') ? 0 : 0.5);
+      const score = i => (a.annee && i.year ? Math.abs(i.year - a.annee) : 50) + ((i.type === 'TV' || i.type === 'ONA') ? 0 : 0.5)
+        + (isSpinoffVersion(i) && !SPINOFF.test(a.titre + ' ' + (a.titreOriginal || '')) ? 20 : 0);
       const best = exact.sort((x, y) => score(x) - score(y))[0];
       const far = a.annee && best.year && Math.abs(best.year - a.annee) > 1;
-      return { entry: best, how: far ? 'titre (année différente)' : 'titre', uncertain: !!far };
+      const spin = isSpinoffVersion(best) && !SPINOFF.test(a.titre + ' ' + (a.titreOriginal || ''));
+      return { entry: best, how: far ? 'titre (année différente)' : spin ? 'titre (version dérivée)' : 'titre', uncertain: !!(far || spin) };
     }
     const guess = candidates.find(i => (i.type === 'TV' || i.type === 'ONA') && a.annee && Math.abs((i.year || 0) - a.annee) <= 1);
     return guess ? { entry: guess, how: 'proche', uncertain: true } : null;
   }
+  // Versions dérivées (mini-anime, chibi, récap…) : jamais retenues à la
+  // place de la série, sauf si ta fiche les nomme.
+  const SPINOFF = /\b(?:mini\s*anime|chibi|petit|recap|picture drama|specials?)\b/i;
+  const isSpinoffVersion = i => [i.title, i.titleRomaji, i.titleEnglish].some(t => SPINOFF.test(t || ''));
 
   /*
     Frontières entre tes fiches : tu sépares parfois une même franchise en
@@ -258,13 +264,16 @@ const Verification = (() => {
       // Saisons : uniquement quand les épisodes collent (même périmètre).
       const s = a.saisons || 1;
       if(s !== f.saisons && fixed.episodes === E){
-        const onlyParts = f.parts.length && s > f.saisons && s <= f.seasons.length;
+        const partsZone = f.parts.length && s > f.saisons && s <= f.seasons.length;
         const longEntry = f.seasons.some(x => (x.episodes || 0) > 30);
-        if(onlyParts || (!complex && !longEntry)) set('saisons', 'saisons', f.saisons, onlyParts ? 'Saisons (règle « Part X »)' : 'Saisons');
+        // Une « Part 2 » écrite en toutes lettres comptée comme saison → on corrige.
+        if(partsZone && s > f.saisonsStrictes) set('saisons', 'saisons', f.saisonsStrictes, 'Saisons (règle « Part X »)');
+        // Sinon (« Gate 2 », « - The Second Act »…) : écart expliqué, on laisse.
+        else if(!partsZone && !complex && !longEntry) set('saisons', 'saisons', f.saisons, 'Saisons');
       }
-      // Films de la série couverte par la fiche (jamais pour une franchise complexe).
+      // Films : jamais corrigés automatiquement (les films récapitulatifs
+      // sont souvent rangés dans les suites) ; l'écart est signalé.
       const films = a.film || 0;
-      if(!complex && f.films > films && fixed.episodes === E) set('film', 'film', f.films, 'Films');
       // Année de la première saison.
       if(!complex && f.year && a.annee && a.annee !== f.year && (Math.abs(a.annee - f.year) <= 1 || byCover)) set('annee', 'annee', f.year, 'Année');
       // Studios : seulement si la fiche n'en a aucun.

@@ -252,11 +252,14 @@ test('Fiche « Arrêté » : exclue (aucune pastille, aucune recherche)', async 
                   { id: 4, titre: 'Sword Art Online: Progressive', episodes: 2, saisons: 1, film: 0, annee: 2021 }]);
     const ix = Verification.makeOwnerIndex(c);
     const r = await Verification.verifyAnime(AnimeAPI, c[0], { isOther: ix(c[0]), isMine: ix.mineFor(c[0]) });
-    test('SAO + Alicization + War of Underworld (Part 2) : 3 saisons, 96 ép., saisons corrigées 4 → 3', () => {
+    test('SAO + Alicization + War of Underworld (Part 2) : 3 saisons, 96 ép., 4 en base = écart expliqué', () => {
       assert.strictEqual(r.details.episodes, 96, JSON.stringify(r.details)); assert.strictEqual(r.details.saisons, 3);
       assert.ok(AnimeAPI.isContinuation({ title: 'Sword Art Online: Alicization' }, { title: 'Sword Art Online: Alicization - War of Underworld' }));
       assert.ok(!AnimeAPI.isContinuation({ title: 'Kimetsu no Yaiba' }, { title: 'Kimetsu no Yaiba: Yuukaku-hen' }));
-      assert.strictEqual(r.change.saisons, 3); assert.strictEqual(r.change.episodes, undefined);
+      // « - War of Underworld » compté comme saison en base : écart expliqué, pas corrigé
+      // (seule une « Part 2 » écrite en toutes lettres corrige) ; WoU Part 2 l'est.
+      assert.strictEqual(r.change.saisons, undefined); assert.strictEqual(r.change.episodes, undefined);
+      assert.ok(r.details.notes.some(x => /Part X/.test(x)), JSON.stringify(r.details.notes));
       assert.strictEqual(r.statut, 'a_confirmer', JSON.stringify(r.details.ecarts));
     });
   }
@@ -308,6 +311,13 @@ test('Fiche « Arrêté » : exclue (aucune pastille, aucune recherche)', async 
       assert.ok(r1.details.ecarts.some(x => /corrigé à la main/.test(x)), JSON.stringify(r1.details.ecarts));
       assert.ok(!r1.details.modifs.some(x => x.startsWith('Épisodes')));
       assert.strictEqual(r2.change.episodes, 24, 'valeur d\'origine → correction permise');
+    });
+  }
+  {
+    const f = AnimeAPI.summarize([E('Hero Saga', 2019, 24), E('Hero Saga Season 2', 2021, 12), E('Hero Saga Season 2 Part 2', 2022, 12)]);
+    const g = AnimeAPI.summarize([E('Gate', 2015, 12), E('Gate 2', 2016, 12, { romaji: 'Gate Part 2' })]);
+    test('Saisons strictes : « Part 2 » dans le titre affiché seulement', () => {
+      assert.strictEqual(f.saisonsStrictes, 2); assert.strictEqual(g.saisons, 1); assert.strictEqual(g.saisonsStrictes, 2);
     });
   }
   test('Fiche validée : pas rouverte pour une simple différence de suites sorties, rouverte pour une nouvelle saison', () => {
