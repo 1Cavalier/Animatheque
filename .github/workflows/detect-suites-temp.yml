@@ -1,0 +1,33 @@
+# TEMPORAIRE (sera supprimé) : lancement unique de la détection des suites
+# en rapport seul (aucune écriture en base), déclenché par un push sur la
+# branche de travail. Le rapport est recommité dans data/suites/.
+name: Détection des suites (lancement unique)
+
+on:
+  push:
+    branches: [claude/jolly-newton-5fum1f]
+    paths: [.github/workflows/detect-suites-temp.yml]
+
+permissions:
+  contents: write
+
+jobs:
+  detect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Détection (rapport seul)
+        run: node tools/detect-suites.js || true
+      - name: Recommit du rapport
+        run: |
+          mkdir -p data/suites
+          cp suites-rapport.json suites-rapport.md suites-changements.sql suites-progress.json data/suites/ 2>/dev/null || true
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f data/suites
+          git commit -m "Rapport de détection des suites (rapport seul, rien n'est écrit en base)" || exit 0
+          git push
