@@ -119,8 +119,6 @@ function entryToAnime(e){
     annee: e.year,
     genres: e.genres,
     themes: e.themes,
-    statutDiffusion: e.status === 'airing' || e.status === 'upcoming' ? 'En Cours'
-      : e.status === 'finished' ? 'Terminé' : e.status === 'cancelled' ? 'Abandonné' : 'Inconnu',
     coverImage: safeUrl(e.cover)
   };
 }
@@ -227,7 +225,6 @@ async function enrichFromFranchise(entry){
     autoSet('form-annee', f.year);
     autoSet('form-genres', f.genres);
     autoSet('form-themes', f.themes);
-    $('form-statut').value = f.statutDiffusion;
     pendingMalId = base.malId || null;
     updateMalPreview();
     saisonsHint(f, sourceName);
@@ -237,6 +234,35 @@ async function enrichFromFranchise(entry){
       : `✓ Infos récupérées sur ${sourceName} — vérifie-les en bas.`, true);
   } catch(err){
     if(token === prefillToken) prefillStatus(`Analyse des saisons impossible (${err.message}) : les infos de la fiche choisie sont gardées, vérifie les saisons à la main.`);
+  }
+  await prefillDiffusion(entry.malId || null, token);
+}
+
+// Statut de diffusion : une seule règle, celle de suites.js (MyAnimeList).
+function diffusionHint(text){
+  $('diffusion-hint').textContent = text;
+  show($('diffusion-hint'), !!text);
+}
+async function prefillDiffusion(malId, token){
+  if(token !== prefillToken) return;
+  if($('form-visionnage').value === 'Arrêté'){ diffusionHint(''); return; }
+  if(!malId){ diffusionHint('Pas de fiche MyAnimeList : choisis le statut de diffusion à la main.'); return; }
+  diffusionHint('Recherche des suites sur MyAnimeList…');
+  try{
+    const anime = {
+      id: editingId, malId,
+      titre: $('form-titre').value.trim(),
+      titreOriginal: $('form-titre-original').value.trim() || null,
+      annee: Number($('form-annee').value) || null,
+      statutVisionnage: $('form-visionnage').value
+    };
+    const r = await Suites.detecter(anime, { collection: animes, api: AnimeAPI });
+    if(token !== prefillToken) return;
+    if(r.statut) $('form-statut').value = r.statut;
+    diffusionHint(r.statut === 'Suite à venir' ? `Suite annoncée sur MyAnimeList : ${r.a_venir.map(s => `« ${s.titre} »`).join(', ')}.`
+      : r.statut ? '' : `Statut de diffusion à choisir à la main : ${r.raison}`);
+  } catch(err){
+    if(token === prefillToken) diffusionHint(`MyAnimeList ne répond pas (${err.message}) : choisis le statut de diffusion à la main.`);
   }
 }
 
@@ -264,7 +290,6 @@ async function prefillFromMal(w){
     autoSet('form-annee', m.annee);
     autoSet('form-genres', m.genres);
     autoSet('form-themes', m.themes);
-    $('form-statut').value = m.statutDiffusion;
     updateMalPreview();
     await enrichFromFranchise(match);
   } catch(err){
@@ -390,6 +415,7 @@ function fillForm(p = {}){
   $('form-note').value = p.note ?? '';
   $('form-favori').checked = !!p.favori;
   pendingMalId = p.malId ?? null;
+  diffusionHint('');
   resetAutoFill(p);
   updateMalPreview();
 }

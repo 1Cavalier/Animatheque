@@ -3,3 +3,7 @@ Thumbs.db
 node_modules/
 *.log
 animatheque-sauvegarde-*.json
+suites-progress.json
+suites-rapport.json
+suites-rapport.md
+suites-changements.sql

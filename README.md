@@ -15,6 +15,9 @@ Tout le monde peut consulter la collection, mais seul le propriétaire connecté
 | `app.js` | cartes, filtres, tri, stats, connexion |
 | `add-anime.js` | ajout / modification (recherche MyAnimeList via Jikan) |
 | `anime-sources.js` | MyAnimeList (Jikan) + AniList en secours, reconstitution des saisons (règle « Part X ») |
+| `suites.js` | détection des suites : statut de diffusion d'après MyAnimeList (site + Action) |
+| `tools/detect-suites.js` | détection sur toute la collection (Action « Détection des suites ») |
+| `tools/test-suites.js` | tests hors ligne : `node tools/test-suites.js` |
 | `vendor/supabase.js` | librairie officielle Supabase (v2.119.2), hébergée avec le site |
 | `data/` | tes données d'origine : servent au mode local et à l'import initial |
 | `supabase/` | les scripts SQL pour créer la base (01 → 05, dans l'ordre) |
@@ -73,3 +76,19 @@ Colle-les dans `config.js`. ⚠️ Jamais la clé *secret* / *service_role*.
 - **Tester en local** : `python3 -m http.server 8000` dans le dossier puis <http://localhost:8000>. Si `config.js` est vide, le site tourne en *mode local* (lecture seule, données de `data/`).
 - **Après l'import**, la vraie source de vérité est Supabase : les fichiers de `data/` ne sont plus mis à jour.
 - 3 couvertures ne viennent pas de MyAnimeList (Castlevania #22 → Nautiljon, DOTA #44 et Arcane #112 → miniatures Google temporaires) : à remplacer par un lien plus stable si elles disparaissent.
+
+## Détection des suites
+
+Statut de diffusion d'après MyAnimeList (`suites.js`, une seule règle pour le site et l'Action) :
+
+| Statut | Quand |
+|---|---|
+| En Cours | l'anime (ou une saison de la même série) est en diffusion |
+| Suite à venir | terminé (ou statut inconnu) et une saison ou un film est annoncé (« Not yet aired ») |
+| Terminé | terminé, aucune suite non sortie |
+
+- Une suite déjà sortie ne compte pas. On suit les « Sequel » de MyAnimeList tant que le titre reste le même (Saison 2, Part 2, film…), et on s'arrête sur un anime qui a sa propre fiche dans la collection : avec les fiches « Naruto » et « Naruto Shippuden », Naruto reste « Terminé ».
+- Dans le doute (fiche MyAnimeList qui ne correspond pas, suite annoncée au titre différent, statut inconnu…), rien ne change : la fiche est listée dans le rapport.
+- Fiches « Arrêté » : ignorées, aucune recherche. Fiches « Abandonné » : jamais modifiées.
+- À l'ajout via la recherche, le statut de diffusion est rempli automatiquement.
+- **Action « Détection des suites »** (onglet Actions → *Run workflow*, lancement à la main) : parcourt toutes les fiches et met à jour **uniquement** `statut_diffusion`. Elle a besoin du secret `SUPABASE_SERVICE_KEY` (clé *secret* / *service_role*) dans GitHub → Settings → Secrets and variables → Actions ; sans lui, elle produit seulement le rapport. Cette clé ne va **jamais** dans `config.js`. Rapport téléchargeable (`detection-suites`) ; une exécution interrompue reprend où elle s'était arrêtée.

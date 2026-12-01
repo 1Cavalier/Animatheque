@@ -1,0 +1,63 @@
+# Détection des suites : pour chaque fiche non « Arrêté », MyAnimeList
+# (Jikan) dit si l'anime est « En Cours », « Suite à venir » ou « Terminé ».
+# Seul le statut de diffusion change ; dans le doute, rien ne change.
+#
+# Lancement à la main uniquement (onglet Actions → Détection des suites →
+# Run workflow). Pour enregistrer en base, ajoute le secret
+# SUPABASE_SERVICE_KEY (clé secret / service_role) : Settings → Secrets and
+# variables → Actions. Cette clé ne va JAMAIS dans config.js ni dans le dépôt.
+name: Détection des suites
+
+on:
+  workflow_dispatch:
+    inputs:
+      apply:
+        description: "Enregistrer les changements de statut en base (secret SUPABASE_SERVICE_KEY requis)"
+        type: boolean
+        required: false
+        default: true
+      only_ids:
+        description: "Ne traiter que ces fiches (ex. 1,2,3) — vide = toutes"
+        required: false
+        default: ""
+
+jobs:
+  detect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      # Reprise : la progression d'un lancement interrompu (moins de 24 h) est réutilisée.
+      - name: Reprise de la progression
+        uses: actions/cache/restore@v4
+        with:
+          path: suites-progress.json
+          key: suites-progress-${{ github.run_id }}
+          restore-keys: suites-progress-
+      - name: Détection
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+          SUPABASE_SERVICE_KEY: ${{ inputs.apply && secrets.SUPABASE_SERVICE_KEY || '' }}
+          APPLY: ${{ inputs.apply }}
+          ONLY_IDS: ${{ inputs.only_ids }}
+        run: node tools/detect-suites.js
+      - name: Sauvegarde de la progression
+        if: always() && hashFiles('suites-progress.json') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: suites-progress.json
+          key: suites-progress-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Rapport
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: detection-suites
+          path: |
+            suites-rapport.json
+            suites-rapport.md
+            suites-changements.sql
+          if-no-files-found: ignore

@@ -82,6 +82,7 @@ const AnimeAPI = (() => {
       episodes: Number.isInteger(item.episodes) ? item.episodes : null,
       year: item.aired?.prop?.from?.year || item.year || null,
       status: JIKAN_STATUS[item.status] || 'unknown',
+      rawStatus: item.status || '',
       studios: (item.studios || []).map(s => s.name),
       genres: (item.genres || []).map(g => g.name),
       themes: (item.themes || []).map(t => t.name),
@@ -285,13 +286,6 @@ const AnimeAPI = (() => {
     }
     if(core.size < seen.size){
       const c = summarize(byDate(core.values()), truncated);
-      // Une suite annoncée reste une suite même si son titre change
-      // (« … Season III », « Gate 2: … ») : on la reprend du périmètre complet.
-      if(!c.suiteAnnoncee && summary.suiteAnnoncee){
-        c.upcoming = summary.upcoming;
-        c.suiteAnnoncee = true;
-        if(c.statutDiffusion === 'Terminé' || c.statutDiffusion === 'Inconnu') c.statutDiffusion = 'Suite à venir';
-      }
       const outside = entries.filter(e => !core.has(source === 'anilist' ? e.alId : e.malId));
       c.excluded = [...stopped, ...outside.map(e => ({ ...e, reason: rootStopped.has(source === 'anilist' ? e.alId : e.malId) ? 'autre série (le titre change)' : 'au-delà d\'une autre série' }))];
       c.start = start;
@@ -310,6 +304,7 @@ const AnimeAPI = (() => {
   */
   const SEASON_MARKS = [
     /\(\s*(?:tv|\d{4})\s*\)/gi,
+    /\b(?:the\s+)?movie\b|\bgekij(?:ou|o)ban\b/gi,
     /\b(?:season|saison|series)\s*(?:\d+|[ivx]+)\b/gi,
     /\b\d+\s*(?:st|nd|rd|th|e|ème)\s+(?:season|saison)\b/gi,
     /\b(?:second|third|fourth|fifth|sixth|final|the final)\s+(?:season|saison|chapters?)\b/gi,
@@ -392,24 +387,14 @@ const AnimeAPI = (() => {
   // comptés à part, les épisodes sont additionnés.
   function summarize(entries, truncated = false){
     // Une suite annoncée mais pas encore sortie ne compte ni comme saison
-    // ni comme film : elle allume seulement « suite annoncée ».
+    // ni comme film (le statut de diffusion, lui, vient de suites.js).
     const released = entries.filter(e => e.status !== 'upcoming');
-    // Une « suite » = une saison (TV/ONA) ou un film ; les OVA/spéciaux annoncés ne comptent pas.
-    const upcoming = entries.filter(e => e.status === 'upcoming' && (e.type === 'TV' || e.type === 'ONA' || e.type === 'Movie'));
     const seasons = released.filter(e => e.type === 'TV' || e.type === 'ONA'); // toutes les fiches TV/ONA
     const seasonGroups = groupSeasons(seasons);
     const parts = seasonGroups.flatMap(g => g.slice(1));                     // fiches rattachées
     const movies = released.filter(e => e.type === 'Movie');
     const base = seasons[0] || released[0] || entries[0];
     const episodesKnown = seasons.filter(e => e.episodes !== null);
-    const airing = entries.some(e => e.status === 'airing');
-    // « Suite à venir » : tout ce qui est sorti est terminé (ou statut
-    // inconnu) ET une saison ou un film est annoncé.
-    let statutDiffusion = airing ? 'En Cours'
-      : entries.length && entries.every(e => e.status === 'cancelled') ? 'Abandonné'
-      : upcoming.length && released.length ? 'Suite à venir'
-      : released.some(e => e.status === 'finished') ? 'Terminé'
-      : upcoming.length ? 'En Cours' : 'Inconnu';
     return {
       entries,
       seasons,
@@ -429,15 +414,18 @@ const AnimeAPI = (() => {
       year: Math.min(...entries.map(e => e.year || 9999)) === 9999 ? null : Math.min(...entries.map(e => e.year || 9999)),
       studios: union(entries.map(e => e.studios)),
       genres: union(entries.map(e => e.genres)),
-      themes: union(entries.map(e => e.themes)),
-      upcoming,
-      suiteAnnoncee: upcoming.length > 0,
-      statutDiffusion
+      themes: union(entries.map(e => e.themes))
     };
   }
+
+  // MyAnimeList uniquement (détection des suites, suites.js) : pas de secours AniList.
+  const getMal = malId => getFullCached('jikan', malId);
+  const searchMal = (q, limit = 10) => searchJikan(q, limit);
 
   function configure(opts){ Object.assign(cfg, opts); }
   function clearCache(){ fullCache.clear(); }
 
-  return { search, franchise, summarize, configure, clearCache, isPart, isContinuation, sameSeries, rootKey, get lastSource(){ return lastSource; } };
+  return { search, franchise, summarize, getMal, searchMal, configure, clearCache, isPart, isContinuation, sameSeries, rootKey, get lastSource(){ return lastSource; } };
 })();
+
+if(typeof module !== 'undefined') module.exports = AnimeAPI;

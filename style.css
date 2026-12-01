@@ -853,3 +853,4 @@ body.is-admin .watch-status:hover{ background:rgba(10,11,15,.85); }
 
 /* ---------- Suites ---------- */
 .tag.st-suite-a-venir{ background:color-mix(in srgb, var(--accent) 16%, transparent); color:var(--accent); }
+.diffusion-hint{ display:block; margin-top:4px; font-size:12px; line-height:1.4; color:var(--muted); }
